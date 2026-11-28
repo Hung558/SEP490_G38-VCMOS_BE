@@ -1,8 +1,9 @@
 const mongoose = require('mongoose');
 
 const SIZES = ['S', 'M', 'L', 'XL'];
+const ZONES = ['Holding', 'InpatientWard'];
 const STATUSES = ['Available', 'Occupied'];
-const SORT_FIELDS = ['label', 'size', 'status', 'createdAt', 'updatedAt'];
+const SORT_FIELDS = ['label', 'size', 'zone', 'status', 'createdAt', 'updatedAt'];
 const MAX_LIMIT = 100;
 
 class ValidationError extends Error {
@@ -65,6 +66,26 @@ function checkCageFields(body, { requireAll }) {
     errors.push('Kích thước chuồng là bắt buộc');
   }
 
+  // zone (Holding: khu chờ, InpatientWard: khu nội trú; mặc định DB là Holding nếu không gửi)
+  if (body.zone !== undefined) {
+    if (!ZONES.includes(body.zone)) {
+      errors.push(`Khu vực chuồng phải là một trong: ${ZONES.join(', ')}`);
+    } else {
+      data.zone = body.zone;
+    }
+  }
+
+  // maxWeightKg (tùy chọn: số dương > 0 hoặc null để bỏ giới hạn riêng)
+  if (body.maxWeightKg !== undefined) {
+    if (body.maxWeightKg === null) {
+      data.maxWeightKg = null;
+    } else if (typeof body.maxWeightKg === 'number' && Number.isFinite(body.maxWeightKg) && body.maxWeightKg > 0) {
+      data.maxWeightKg = body.maxWeightKg;
+    } else {
+      errors.push('Tải trọng tối đa của chuồng phải là số dương hoặc null');
+    }
+  }
+
   // isIsolated
   if (body.isIsolated !== undefined) {
     if (typeof body.isIsolated !== 'boolean') {
@@ -101,12 +122,14 @@ function validateCageId(id) {
  * Validate the body for creating a cage (e.g. req.body).
  * Returns sanitized data ready for cage.service.createCage.
  */
+const WRITABLE_CAGE_FIELDS = ['label', 'size', 'zone', 'maxWeightKg', 'isIsolated', 'status'];
+
 function validateCreateCage(body) {
   if (!isPlainObject(body)) {
     throw new ValidationError(['Dữ liệu gửi lên không hợp lệ']);
   }
 
-  const { data, errors } = checkCageFields(pick(body, ['label', 'size', 'isIsolated', 'status']), {
+  const { data, errors } = checkCageFields(pick(body, WRITABLE_CAGE_FIELDS), {
     requireAll: true,
   });
   if (errors.length) throw new ValidationError(errors);
@@ -124,7 +147,7 @@ function validateUpdateCage(body) {
     throw new ValidationError(['Dữ liệu gửi lên không hợp lệ']);
   }
 
-  const { data, errors } = checkCageFields(pick(body, ['label', 'size', 'isIsolated', 'status']), {
+  const { data, errors } = checkCageFields(pick(body, WRITABLE_CAGE_FIELDS), {
     requireAll: false,
   });
   if (errors.length) throw new ValidationError(errors);
@@ -161,6 +184,14 @@ function validateGetCages(query = {}) {
       errors.push(`Kích thước chuồng phải là một trong: ${SIZES.join(', ')}`);
     } else {
       filters.size = query.size;
+    }
+  }
+
+  if (query.zone !== undefined) {
+    if (!ZONES.includes(query.zone)) {
+      errors.push(`Khu vực chuồng phải là một trong: ${ZONES.join(', ')}`);
+    } else {
+      filters.zone = query.zone;
     }
   }
 
