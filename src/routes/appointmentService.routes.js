@@ -3,6 +3,7 @@ const { protect, authorize } = require('../middlewares/auth.middleware');
 const { uploadGroomingNotePhotos } = require('../middlewares/upload.middleware');
 const {
   createOnlineAppointmentServiceController,
+  createReceptionAppointmentServiceController,
   createOnlineBookingController,
   getAppointmentServicesByOrderIdController,
   assignStaffToAppointmentServiceController,
@@ -23,6 +24,9 @@ router.post('/online-booking', protect, authorize('PetOwner'), createOnlineBooki
 
 // Lễ tân / Admin xem danh sách dịch vụ của 1 đơn hẹn (?orderId=...)
 router.get('/', protect, authorize('Receptionist', 'Admin'), getAppointmentServicesByOrderIdController);
+
+// Lễ tân thêm dịch vụ vào lịch hẹn của thú cưng đang ở phòng khám (đơn WaitOwner quay lại InProgress)
+router.post('/', protect, authorize('Receptionist'), createReceptionAppointmentServiceController);
 
 // Lễ tân phân công Bác sĩ / Groomer cho dịch vụ trong lịch hẹn
 router.patch('/:id/assign-staff', protect, authorize('Receptionist'), assignStaffToAppointmentServiceController);

@@ -3,6 +3,7 @@ const {
   createOnlineBooking,
   getAppointmentServicesByOrderId,
   assignStaffToAppointmentService,
+  createReceptionAppointmentService,
   getAppointmentServicesByAssignedStaffId,
   cancelAppointmentService,
   startAppointmentService,
@@ -13,6 +14,7 @@ const {
 } = require('../services/appointmentService.service');
 const {
   validateCreateOnlineAppointmentService,
+  validateCreateReceptionAppointmentService,
   validateCreateOnlineBooking,
   validateGetServicesByOrderId,
   validateAssignStaffToService,
@@ -45,6 +47,21 @@ async function createOnlineAppointmentServiceController(req, res) {
       ...payload,
       ownerId: req.user.id, // lấy từ token (protect), không nhận từ body
     });
+    return res.status(201).json({ message, data });
+  } catch (err) {
+    return handleError(res, err);
+  }
+}
+
+/**
+ * POST /appointment-services
+ * Body: { orderId, serviceId, isEmergency? }
+ * Lễ tân thêm 1 dịch vụ vào lịch hẹn của thú cưng đang ở phòng khám; đơn WaitOwner quay lại InProgress
+ */
+async function createReceptionAppointmentServiceController(req, res) {
+  try {
+    const payload = await validateCreateReceptionAppointmentService(req.body);
+    const { message, data } = await createReceptionAppointmentService(payload);
     return res.status(201).json({ message, data });
   } catch (err) {
     return handleError(res, err);
@@ -218,6 +235,7 @@ async function getGroomingNoteByServiceIdController(req, res) {
 
 module.exports = {
   createOnlineAppointmentServiceController,
+  createReceptionAppointmentServiceController,
   createOnlineBookingController,
   getAppointmentServicesByOrderIdController,
   assignStaffToAppointmentServiceController,

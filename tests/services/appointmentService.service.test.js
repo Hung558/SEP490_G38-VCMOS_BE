@@ -46,6 +46,7 @@ const {
   createOnlineBooking,
   getAppointmentServicesByOrderId,
   assignStaffToAppointmentService,
+  createReceptionAppointmentService,
   getAppointmentServicesByAssignedStaffId,
   cancelAppointmentService,
   updateAppointmentServiceStatus,
@@ -1237,5 +1238,189 @@ describe('updateAppointmentServiceStatus', () => {
         updateAppointmentServiceStatus({ appointmentServiceId: 'as-1', status: 'InProgress' })
       ).rejects.toBe(dbError);
     });
+  });
+});
+describe('Lễ tân thêm dịch vụ và phân công khi đơn đang WaitOwner', () => {
+  // Giả lập chuỗi find().select().lean() trả về các dịch vụ hiện có của đơn
+  const mockOrderServices = (services) => {
+    const chain = { select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(services) };
+    AppointmentService.find.mockReturnValue(chain);
+    return chain;
+  };
+  const base = {
+    orderId: 'order-1',
+    serviceId: 'service-9',
+    orderDate: '2026-11-29',
+    orderSlotStart: '08:00',
+    duration: 20,
+  };
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    // 23:40 ngày 28/11 giờ Việt Nam (16:40 UTC): đơn hẹn ngày 29/11 không bị "lúc này" chi phối
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] }).setSystemTime(new Date('2026-11-28T16:40:00Z'));
+    CageAssignment.findOne.mockReturnValue({
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(null),
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('createReceptionAppointmentService: nối tiếp sequenceNo và khung giờ sau dịch vụ kết thúc muộn nhất (bỏ qua dịch vụ đã hủy)', async () => {
+    mockOrderServices([
+      { sequenceNo: 1, status: 'Done', scheduledEnd: '10:00' },
+      { sequenceNo: 2, status: 'Done', scheduledEnd: '10:20' },
+      { sequenceNo: 3, status: 'Cancelled', scheduledEnd: '11:30' },
+      { sequenceNo: 4, status: 'Cancelled', scheduledEnd: null },
+    ]);
+    const created = { _id: 'as-5', sequenceNo: 5, status: 'Booked' };
+    AppointmentService.create.mockResolvedValue(created);
+
+    const result = await createReceptionAppointmentService({ ...base, orderStatus: 'CheckedIn' });
+
+    expect(AppointmentService.find).toHaveBeenCalledWith({ orderId: 'order-1' });
+    expect(AppointmentService.create).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      serviceId: 'service-9',
+      sequenceNo: 5,
+      scheduledStart: '10:20',
+      scheduledEnd: '10:40',
+    });
+    expect(AppointmentOrder.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      message: 'Thêm dịch vụ vào lịch hẹn thành công',
+      data: { appointmentService: created, orderStatus: 'CheckedIn' },
+    });
+  });
+
+  it('createReceptionAppointmentService: đơn hẹn hôm nay thì không sớm hơn lúc này (làm tròn lên 5 phút)', async () => {
+    jest.setSystemTime(new Date('2026-11-29T07:02:00Z')); // 14:02 ngày 29/11 giờ Việt Nam
+    mockOrderServices([{ sequenceNo: 1, status: 'Done', scheduledEnd: '10:20' }]);
+    AppointmentService.create.mockResolvedValue({ _id: 'as-2' });
+
+    await createReceptionAppointmentService({ ...base, duration: 30, orderStatus: 'InProgress' });
+
+    expect(AppointmentService.create).toHaveBeenCalledWith(
+      expect.objectContaining({ sequenceNo: 2, scheduledStart: '14:05', scheduledEnd: '14:35' })
+    );
+  });
+
+  it('createReceptionAppointmentService: dịch vụ cũ chưa có giờ thì bắt đầu từ giờ hẹn của đơn; thiếu thời lượng dùng 30 phút', async () => {
+    mockOrderServices([{ sequenceNo: 1, status: 'Done', scheduledEnd: null }]);
+    AppointmentService.create.mockResolvedValue({ _id: 'as-2' });
+
+    await createReceptionAppointmentService({ ...base, orderSlotStart: '09:30', duration: undefined, orderStatus: 'CheckedIn' });
+
+    expect(AppointmentService.create).toHaveBeenCalledWith(
+      expect.objectContaining({ scheduledStart: '09:30', scheduledEnd: '10:00' })
+    );
+  });
+
+  it('createReceptionAppointmentService: kết thúc sau 21:00 -> 409, không tạo dịch vụ', async () => {
+    mockOrderServices([{ sequenceNo: 1, status: 'Done', scheduledEnd: '20:50' }]);
+
+    await expect(
+      createReceptionAppointmentService({ ...base, duration: 20, orderStatus: 'WaitOwner' })
+    ).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining('08:00 - 21:00') });
+    expect(AppointmentService.create).not.toHaveBeenCalled();
+    expect(AppointmentOrder.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('createReceptionAppointmentService: đơn WaitOwner (mọi dịch vụ đã xong) quay lại InProgress', async () => {
+    mockOrderServices([{ sequenceNo: 2, status: 'Done', scheduledEnd: '10:20' }]);
+    AppointmentService.create.mockResolvedValue({ _id: 'as-3', sequenceNo: 3 });
+    AppointmentOrder.findOneAndUpdate.mockResolvedValue({ _id: 'order-1', derivedStatus: 'InProgress' });
+
+    const result = await createReceptionAppointmentService({ ...base, isEmergency: true, orderStatus: 'WaitOwner' });
+
+    expect(AppointmentService.create).toHaveBeenCalledWith(
+      expect.objectContaining({ sequenceNo: 3, isEmergency: true })
+    );
+    expect(AppointmentOrder.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'order-1', derivedStatus: 'WaitOwner' },
+      { $set: { derivedStatus: 'InProgress' } },
+      { returnDocument: 'after' }
+    );
+    expect(result.data.orderStatus).toBe('InProgress');
+  });
+
+  it('createReceptionAppointmentService: đơn vừa bị đổi trạng thái bởi request khác thì không ghi đè', async () => {
+    mockOrderServices([]);
+    AppointmentService.create.mockResolvedValue({ _id: 'as-1', sequenceNo: 1 });
+    AppointmentOrder.findOneAndUpdate.mockResolvedValue(null);
+
+    const result = await createReceptionAppointmentService({ ...base, orderStatus: 'WaitOwner' });
+
+    expect(AppointmentService.create).toHaveBeenCalledWith(
+      expect.objectContaining({ sequenceNo: 1, scheduledStart: '08:00', scheduledEnd: '08:20' })
+    );
+    expect(result.data.orderStatus).toBe('WaitOwner');
+  });
+
+  it('createReceptionAppointmentService: trùng sequenceNo (2 lễ tân thêm cùng lúc) -> 409', async () => {
+    mockOrderServices([{ sequenceNo: 1, status: 'Done', scheduledEnd: '08:30' }]);
+    AppointmentService.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 11000 }));
+
+    await expect(
+      createReceptionAppointmentService({ ...base, orderStatus: 'InProgress' })
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(AppointmentOrder.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('assignStaffToAppointmentService: đơn WaitOwner -> dịch vụ vào hàng đợi (Waiting) và đơn quay lại InProgress', async () => {
+    AppointmentService.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue({ _id: 'as-4', orderId: 'order-1', status: 'Booked' }),
+    });
+    mockLastSequence({ queueNo: 5 });
+    const updatedDoc = { _id: 'as-4', status: 'Waiting', queueNo: 6 };
+    AppointmentService.findByIdAndUpdate.mockReturnValue({
+      populate: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(updatedDoc),
+    });
+    AppointmentOrder.findOneAndUpdate.mockResolvedValue({ _id: 'order-1', derivedStatus: 'InProgress' });
+
+    const result = await assignStaffToAppointmentService({
+      appointmentServiceId: 'as-4',
+      assignedStaffId: 'vet-1',
+      orderStatus: 'WaitOwner',
+    });
+
+    expect(AppointmentService.findByIdAndUpdate).toHaveBeenCalledWith(
+      'as-4',
+      {
+        $set: {
+          assignedStaffId: 'vet-1',
+          queueNo: 6,
+          status: 'Waiting',
+          enqueueAt: expect.any(Date),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+    expect(AppointmentOrder.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'order-1', derivedStatus: 'WaitOwner' },
+      { $set: { derivedStatus: 'InProgress' } },
+      { returnDocument: 'after' }
+    );
+    expect(result.data).toBe(updatedDoc);
+  });
+
+  it('assignStaffToAppointmentService: đơn CheckedIn không đụng tới trạng thái đơn', async () => {
+    AppointmentService.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue({ _id: 'as-1', orderId: 'order-1', status: 'Booked' }),
+    });
+    mockLastSequence(null);
+    AppointmentService.findByIdAndUpdate.mockReturnValue({
+      populate: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue({ _id: 'as-1' }),
+    });
+
+    await assignStaffToAppointmentService({
+      appointmentServiceId: 'as-1',
+      assignedStaffId: 'vet-1',
+      orderStatus: 'CheckedIn',
+    });
+
+    expect(AppointmentOrder.findOneAndUpdate).not.toHaveBeenCalled();
   });
 });
