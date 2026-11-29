@@ -3,8 +3,11 @@ const AppointmentService = require('../models/AppointmentService');
 const AppointmentOrder = require('../models/AppointmentOrder');
 const Service = require('../models/Service');
 const User = require('../models/User');
+const Invoice = require('../models/Invoice');
 
 const BLOCKED_ORDER_STATUSES = ['Done', 'Cancelled', 'Overdue'];
+// Lễ tân chỉ thêm dịch vụ khi thú cưng đang ở phòng khám (đã check-in, chưa thanh toán xong)
+const RECEPTION_ADD_SERVICE_ORDER_STATUSES = ['CheckedIn', 'InProgress', 'WaitOwner'];
 const BLOCKED_SERVICE_STATUSES = ['InProgress', 'Done', 'Cancelled', 'Overdue'];
 const CLINICAL_STAFF_ROLES = ['Veterinarian', 'Groomer'];
 const SERVICE_STATUSES = ['Booked', 'Waiting', 'InProgress', 'Done', 'Cancelled', 'Overdue'];
@@ -123,6 +126,67 @@ async function validateCreateOnlineAppointmentService(payload) {
   }
 
   return data;
+}
+
+/**
+ * Kiểm tra dữ liệu trước khi Lễ tân thêm 1 dịch vụ vào lịch hẹn (`createReceptionAppointmentService`).
+ *
+ * - Chỉ thêm cho đơn có thú cưng đang ở phòng khám: CheckedIn, InProgress, WaitOwner.
+ * - Đơn đã lập hóa đơn thì không thêm được (hóa đơn đã chốt danh sách dịch vụ, mỗi đơn 1 hóa đơn).
+ * - Không nhận sequenceNo, giờ dự kiến và các trường mặc định; người phụ trách phân công sau qua assign-staff.
+ *
+ * @param {Object} payload - { orderId, serviceId, isEmergency? }
+ * @returns {Promise<{ orderId: string, serviceId: string, isEmergency?: boolean, orderStatus: string }>}
+ * @throws {Error} lỗi với `statusCode` 400 | 404 | 409 và thông báo tiếng Việt
+ */
+async function validateCreateReceptionAppointmentService(payload) {
+  const data = payload || {};
+  const { orderId, serviceId, isEmergency } = data;
+
+  const forbidden = [...DEFAULT_ONLY_FIELDS, 'sequenceNo', 'scheduledStart', 'scheduledEnd'].filter(
+    (field) => data[field] !== undefined
+  );
+  if (forbidden.length > 0) {
+    throw createError(`Không được truyền các trường: ${forbidden.join(', ')}`);
+  }
+
+  if (!orderId) throw createError('orderId là bắt buộc');
+  if (!isValidObjectId(orderId)) throw createError('orderId không hợp lệ');
+  if (!serviceId) throw createError('serviceId là bắt buộc');
+  if (!isValidObjectId(serviceId)) throw createError('serviceId không hợp lệ');
+  if (isEmergency !== undefined && typeof isEmergency !== 'boolean') {
+    throw createError('isEmergency phải là true hoặc false');
+  }
+
+  const order = await AppointmentOrder.findById(orderId).select('derivedStatus date slotStart').lean();
+  if (!order) throw createError('Không tìm thấy lịch hẹn', 404);
+  if (!RECEPTION_ADD_SERVICE_ORDER_STATUSES.includes(order.derivedStatus)) {
+    throw createError(
+      order.derivedStatus === 'Booked'
+        ? 'Khách chưa check-in: chỉ thêm dịch vụ khi thú cưng đã được tiếp nhận tại phòng khám'
+        : `Không thể thêm dịch vụ vào lịch hẹn đang ở trạng thái "${order.derivedStatus}"`,
+      409
+    );
+  }
+
+  const invoiced = await Invoice.exists({ orderId });
+  if (invoiced) {
+    throw createError('Lịch hẹn đã lập hóa đơn nên không thể thêm dịch vụ', 409);
+  }
+
+  const service = await Service.findById(serviceId).select('status defaultDuration').lean();
+  if (!service) throw createError('Không tìm thấy dịch vụ', 404);
+  if (service.status !== 'Active') throw createError('Dịch vụ hiện không hoạt động');
+
+  return {
+    orderId,
+    serviceId,
+    isEmergency,
+    orderStatus: order.derivedStatus,
+    orderDate: order.date,
+    orderSlotStart: order.slotStart || null,
+    duration: service.defaultDuration,
+  };
 }
 
 /**
@@ -718,6 +782,7 @@ async function validateGetMyGroomingNotes({ groomerId } = {}) {
 
 module.exports = {
   validateCreateOnlineAppointmentService,
+  validateCreateReceptionAppointmentService,
   validateCreateOnlineBooking,
   validateGetServicesByOrderId,
   validateAssignStaffToService,

@@ -1,7 +1,8 @@
 # API Documentation: Assign Staff To Appointment Service (Receptionist - SCR-16)
 
 Assign an active `Veterinarian` or `Groomer` to a specific service item (`AppointmentService`) within an appointment order.
-- If the parent `AppointmentOrder` is already in `CheckedIn` (or `InProgress`) status, assigning a staff member automatically transitions the service status to **`Waiting`**, sets `enqueueAt` to the current time, and assigns the next `queueNo` in that staff member's work queue.
+- If the parent `AppointmentOrder` is already in `CheckedIn`, `InProgress` or `WaitOwner` status, assigning a staff member automatically transitions the service status to **`Waiting`**, sets `enqueueAt` to the current time, and assigns the next `queueNo` in that staff member's work queue.
+- If the order is `WaitOwner` (a service was added after every other one was done), it moves back to **`InProgress`**.
 
 ## Endpoint
 

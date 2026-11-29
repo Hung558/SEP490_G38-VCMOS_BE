@@ -12,6 +12,8 @@ const CLINIC_OPEN_TIME = '08:00';
 const CLINIC_CLOSE_TIME = '21:00';
 const CLINIC_CLOSE_MINUTES = 21 * 60;
 const DEFAULT_SERVICE_DURATION = 30;
+// Đơn có thú cưng đang ở phòng khám: dịch vụ được phân công sẽ vào hàng đợi ngay
+const QUEUEING_ORDER_STATUSES = ['CheckedIn', 'InProgress', 'WaitOwner'];
 
 const todayVN = () =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
@@ -246,9 +248,9 @@ async function assignStaffToAppointmentService({ appointmentServiceId, assignedS
     queueNo: nextQueueNo,
   };
 
-  // Phân công nhân sự sau khi đơn đã Check-in hoặc đang InProgress:
+  // Phân công nhân sự sau khi đơn đã Check-in, đang InProgress hoặc đang WaitOwner mà còn dịch vụ mới:
   // đẩy dịch vụ sang Waiting và ghi nhận enqueueAt để Bác sĩ / Groomer thấy trên Work Queue
-  if (orderStatus === 'CheckedIn' || orderStatus === 'InProgress') {
+  if (QUEUEING_ORDER_STATUSES.includes(orderStatus)) {
     fieldsToSet.status = 'Waiting';
     fieldsToSet.enqueueAt = new Date();
   }
@@ -263,9 +265,130 @@ async function assignStaffToAppointmentService({ appointmentServiceId, assignedS
     .populate('assignedStaffId', 'code fullName role status')
     .lean();
 
+  // Đơn đang WaitOwner nhưng còn dịch vụ vừa vào hàng đợi -> đơn chưa xong, quay lại InProgress (BR-09)
+  if (orderStatus === 'WaitOwner') {
+    await reopenWaitOwnerOrder(currentService.orderId);
+  }
+
   return {
     message: 'Phân công nhân sự cho dịch vụ thành công',
     data: updated,
+  };
+}
+
+/**
+ * Đơn 'WaitOwner' có thêm dịch vụ chưa xong thì quay lại 'InProgress' (BR-09: WaitOwner = mọi dịch vụ đã xong).
+ * Điều kiện derivedStatus trong filter tránh ghi đè nếu đơn vừa bị đổi trạng thái bởi request khác.
+ */
+async function reopenWaitOwnerOrder(orderId) {
+  const reopened = await AppointmentOrder.findOneAndUpdate(
+    { _id: orderId, derivedStatus: 'WaitOwner' },
+    { $set: { derivedStatus: 'InProgress' } },
+    { returnDocument: 'after' }
+  );
+  return Boolean(reopened);
+}
+
+const currentMinutesVN = (now = new Date()) => {
+  const hhmm = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(now);
+  return parseTimeToMinutes(hhmm);
+};
+
+const SLOT_STEP_MINUTES = 5;
+
+/**
+ * Khung giờ cho dịch vụ lễ tân thêm vào đơn: nối tiếp ngay sau dịch vụ (chưa hủy) kết thúc muộn nhất
+ * của đơn, không sớm hơn giờ hẹn của đơn và giờ mở cửa; đơn hẹn hôm nay thì không sớm hơn lúc này
+ * (làm tròn lên 5 phút). Thời lượng = defaultDuration của dịch vụ (mặc định 30 phút).
+ *
+ * @throws {Error} 409 nếu dịch vụ kết thúc sau giờ đóng cửa
+ */
+function computeNextServiceWindow({ orderDate, orderSlotStart, services = [], duration }) {
+  let start = parseTimeToMinutes(CLINIC_OPEN_TIME);
+  if (typeof orderSlotStart === 'string' && TIME_REGEX.test(orderSlotStart)) {
+    start = Math.max(start, parseTimeToMinutes(orderSlotStart));
+  }
+  for (const s of services) {
+    if (s.status !== 'Cancelled' && typeof s.scheduledEnd === 'string' && TIME_REGEX.test(s.scheduledEnd)) {
+      start = Math.max(start, parseTimeToMinutes(s.scheduledEnd));
+    }
+  }
+  if (orderDate === todayVN()) {
+    const nowRounded = Math.ceil(currentMinutesVN() / SLOT_STEP_MINUTES) * SLOT_STEP_MINUTES;
+    start = Math.max(start, nowRounded);
+  }
+
+  const minutes = Number(duration) > 0 ? Number(duration) : DEFAULT_SERVICE_DURATION;
+  const end = start + minutes;
+  if (end > CLINIC_CLOSE_MINUTES) {
+    throw createError(
+      `Không còn đủ thời gian trong giờ làm việc (${CLINIC_OPEN_TIME} - ${CLINIC_CLOSE_TIME}) để thêm dịch vụ ${minutes} phút`,
+      409
+    );
+  }
+  return { scheduledStart: formatMinutesToTime(start), scheduledEnd: formatMinutesToTime(end) };
+}
+
+/**
+ * Lễ tân thêm 1 dịch vụ vào lịch hẹn của thú cưng đang ở phòng khám (CheckedIn / InProgress / WaitOwner).
+ *
+ * Dữ liệu đầu vào được giả định đã qua `validateCreateReceptionAppointmentService`.
+ * - Dịch vụ mới ở 'Booked', chưa có người phụ trách, số thứ tự nối tiếp dịch vụ cuối của đơn,
+ *   khung giờ nối tiếp dịch vụ kết thúc muộn nhất (xem `computeNextServiceWindow`).
+ *   Lễ tân phân công sau bằng assign-staff (dịch vụ vào hàng đợi 'Waiting' của Bác sĩ / Groomer).
+ * - Đơn đang 'WaitOwner' quay lại 'InProgress' vì đơn lại còn dịch vụ chưa xong.
+ *
+ * @param {Object} payload
+ * @param {string} payload.orderId
+ * @param {string} payload.serviceId
+ * @param {boolean} [payload.isEmergency]
+ * @param {string} payload.orderStatus - Trạng thái đơn lúc kiểm tra (validator trả về)
+ * @param {string} [payload.orderDate] - YYYY-MM-DD của đơn
+ * @param {string|null} [payload.orderSlotStart] - Giờ hẹn HH:mm của đơn
+ * @param {number} [payload.duration] - defaultDuration (phút) của dịch vụ
+ * @returns {Promise<{ message: string, data: { appointmentService: AppointmentService, orderStatus: string } }>}
+ * @throws {Error} 409 nếu hết giờ làm việc hoặc số thứ tự vừa bị request khác chiếm
+ */
+async function createReceptionAppointmentService({
+  orderId,
+  serviceId,
+  isEmergency,
+  orderStatus,
+  orderDate,
+  orderSlotStart,
+  duration,
+}) {
+  const existing = await AppointmentService.find({ orderId })
+    .select('sequenceNo status scheduledEnd')
+    .lean();
+  const lastSequenceNo = existing.reduce((max, s) => Math.max(max, Number(s.sequenceNo) || 0), 0);
+  const window = computeNextServiceWindow({ orderDate, orderSlotStart, services: existing, duration });
+  const doc = { orderId, serviceId, sequenceNo: lastSequenceNo + 1, ...window };
+  if (typeof isEmergency === 'boolean') doc.isEmergency = isEmergency;
+
+  let appointmentService;
+  try {
+    appointmentService = await AppointmentService.create(doc);
+  } catch (err) {
+    if (err.code === 11000) {
+      throw createError('Lịch hẹn vừa được thêm dịch vụ khác, vui lòng thử lại', 409);
+    }
+    throw err;
+  }
+
+  let nextOrderStatus = orderStatus;
+  if (orderStatus === 'WaitOwner' && (await reopenWaitOwnerOrder(orderId))) {
+    nextOrderStatus = 'InProgress';
+  }
+
+  return {
+    message: 'Thêm dịch vụ vào lịch hẹn thành công',
+    data: { appointmentService, orderStatus: nextOrderStatus },
   };
 }
 
@@ -663,6 +786,7 @@ module.exports = {
   createOnlineBooking,
   getAppointmentServicesByOrderId,
   assignStaffToAppointmentService,
+  createReceptionAppointmentService,
   getAppointmentServicesByAssignedStaffId,
   cancelAppointmentService,
   updateAppointmentServiceStatus,
