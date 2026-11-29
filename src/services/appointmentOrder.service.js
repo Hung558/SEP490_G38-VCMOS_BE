@@ -359,11 +359,11 @@ const createOnlineAppointment = async (ownerId, { petId, date, note, slotStart, 
     throw createError(400, 'Không thể đặt lịch cho thú cưng đã bị xóa khỏi hồ sơ');
   }
 
-  // 2. Prevent double-booking the same pet on the same day
+  // 2. Chống đặt trùng cho cùng thú cưng trong cùng ngày nếu vẫn còn đơn đang hoạt động (cho phép đặt tiếp nếu đơn cũ đã Cancelled hoặc Done)
   const duplicated = await AppointmentOrder.exists({
     petId,
     date,
-    derivedStatus: { $ne: 'Cancelled' },
+    derivedStatus: { $nin: ['Cancelled', 'Done'] },
   });
   if (duplicated) {
     throw createError(409, 'Thú cưng này đã có lịch hẹn trong ngày đã chọn');
