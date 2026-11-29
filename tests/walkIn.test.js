@@ -502,5 +502,52 @@ describe('Walk-in Customer Reception & BR-04 Activation (/api/appointment-orders
       const updatedCage = await Cage.findById(isolatedCage._id).lean();
       expect(updatedCage.status).toBe('Occupied');
     });
+
+    test('Cho phép tạo Walk-in và đặt lịch Online tiếp trong cùng ngày nếu đơn trước của thú cưng đã Done', async () => {
+      const todayVN = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+        new Date()
+      );
+      const owner = await User.findOne({ phone: '0901000002' });
+      const pet = await Pet.create({
+        code: 'PET-DONE01',
+        ownerId: owner._id,
+        name: 'Bé Đã Khám Xong',
+        species: 'Chó',
+        weight: 6,
+      });
+
+      // Đơn hồi sáng đã hoàn thành & thanh toán xong (Done)
+      await AppointmentOrder.create({
+        code: 'APT-DONE01',
+        petId: pet._id,
+        ownerId: owner._id,
+        date: todayVN,
+        isOnline: true,
+        derivedStatus: 'Done',
+      });
+
+      // 1. Khách quay lại đặt Online tiếp trong cùng ngày -> phải cho phép (201)
+      const onlineRes = await request(app)
+        .post('/api/appointment-orders/online')
+        .set('Authorization', `Bearer ${petOwnerToken}`)
+        .send({ petId: pet._id.toString(), date: todayVN, note: 'Tái khám chiều' });
+      expect(onlineRes.status).toBe(201);
+
+      // Chuyển đơn online mới sang Done để test tiếp luồng Walk-in
+      await AppointmentOrder.findByIdAndUpdate(onlineRes.body.data._id, { derivedStatus: 'Done' });
+
+      // 2. Lễ tân tiếp nhận Walk-in cấp cứu trong cùng ngày -> phải cho phép (201)
+      const walkInRes = await request(app)
+        .post('/api/appointment-orders/walk-in')
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({
+          phone: owner.phone,
+          petId: pet._id.toString(),
+          date: todayVN,
+          services: [{ serviceId: medicalService._id, assignedStaffId: vetUser._id, isEmergency: true }],
+        });
+      expect(walkInRes.status).toBe(201);
+      expect(walkInRes.body.data.appointment.derivedStatus).toBe('CheckedIn');
+    });
   });
 });

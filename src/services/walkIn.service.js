@@ -298,11 +298,11 @@ const createWalkInBooking = async (receptionistId, payload) => {
         throw httpError(400, 'Không thể tiếp nhận thú cưng đã bị xóa khỏi hồ sơ');
       }
 
-      // Chống tạo trùng đơn khám trong cùng một ngày cho cùng một thú cưng
+      // Chống tạo trùng đơn khám đang hoạt động trong cùng ngày (nếu đơn cũ đã Cancelled hoặc Done thì vẫn cho tiếp nhận tiếp)
       const duplicatedOrder = await AppointmentOrder.exists({
         petId: pet._id,
         date,
-        derivedStatus: { $ne: 'Cancelled' },
+        derivedStatus: { $nin: ['Cancelled', 'Done'] },
       });
       if (duplicatedOrder) {
         throw httpError(409, 'Thú cưng này đã có lịch hẹn hoặc ca khám đang hoạt động trong ngày hôm nay');
