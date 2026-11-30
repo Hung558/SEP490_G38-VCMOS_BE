@@ -4,6 +4,8 @@ jest.mock('../../src/models/Cage', () => ({
   countDocuments: jest.fn(),
   findById: jest.fn(),
   findByIdAndUpdate: jest.fn(),
+  findOneAndUpdate: jest.fn(),
+  findOneAndDelete: jest.fn(),
 }));
 
 const Cage = require('../../src/models/Cage');
@@ -185,8 +187,8 @@ describe('getCageById', () => {
 });
 
 describe('updateCage', () => {
-  it('updates the cage with validators on and returns the new document', async () => {
-    const data = { status: 'Occupied', isIsolated: true };
+  it('updates non-structural fields with findByIdAndUpdate', async () => {
+    const data = { label: 'A-99' };
     const updated = sampleCage(data);
     Cage.findByIdAndUpdate.mockResolvedValue(updated);
 
@@ -197,6 +199,32 @@ describe('updateCage', () => {
       runValidators: true,
     });
     expect(result).toBe(updated);
+  });
+
+  it('updates structural fields atomically only when status is Available', async () => {
+    const data = { isIsolated: true, gridRow: 2, gridCol: 3 };
+    const updated = sampleCage(data);
+    Cage.findOneAndUpdate.mockResolvedValue(updated);
+
+    const result = await cageService.updateCage(CAGE_ID, data);
+
+    expect(Cage.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: CAGE_ID, status: 'Available' },
+      data,
+      { returnDocument: 'after', runValidators: true }
+    );
+    expect(result).toBe(updated);
+  });
+
+  it('throws 409 when updating structural fields of an Occupied cage', async () => {
+    Cage.findOneAndUpdate.mockResolvedValue(null);
+    Cage.findById.mockResolvedValue(sampleCage({ status: 'Occupied' }));
+
+    await expectServiceError(
+      cageService.updateCage(CAGE_ID, { gridRow: 3 }),
+      409,
+      'Không thể sửa cấu hình hoặc di chuyển tọa độ chuồng đang có thú cưng (Occupied)'
+    );
   });
 
   it('throws a 404 ServiceError when the cage does not exist', async () => {
@@ -221,7 +249,7 @@ describe('updateCage', () => {
 
   it('rethrows unexpected errors unchanged', async () => {
     const dbError = new Error('DB down');
-    Cage.findByIdAndUpdate.mockRejectedValue(dbError);
+    Cage.findOneAndUpdate.mockRejectedValue(dbError);
 
     await expect(cageService.updateCage(CAGE_ID, { size: 'L' })).rejects.toBe(dbError);
   });

@@ -1,5 +1,7 @@
 const Cage = require('../models/Cage');
 
+const STRUCTURAL_CAGE_FIELDS = ['zone', 'isIsolated', 'size', 'maxWeightKg', 'gridRow', 'gridCol'];
+
 class ServiceError extends Error {
   constructor(message, statusCode = 500) {
     super(message);
@@ -8,10 +10,19 @@ class ServiceError extends Error {
   }
 }
 
-// Translate Mongo errors into ServiceErrors
+// Chuyển lỗi trùng unique index MongoDB (11000) thành lỗi nghiệp vụ 409 rõ ràng
 const handleError = (err) => {
   if (err instanceof ServiceError) throw err;
   if (err.code === 11000) {
+    const isGridDuplicate =
+      Boolean(err.keyPattern && (err.keyPattern.gridRow || err.keyPattern.gridCol)) ||
+      String(err.message || '').includes('gridRow');
+    if (isGridDuplicate) {
+      throw new ServiceError(
+        'Vị trí ô (gridRow, gridCol) trong khu vực này đã có chuồng khác',
+        409
+      );
+    }
     throw new ServiceError('Nhãn chuồng đã tồn tại', 409);
   }
   throw err;
@@ -30,7 +41,7 @@ async function createCage(data) {
 
 /**
  * List cages with optional filters and pagination.
- * filters: { status, size, isIsolated }
+ * filters: { status, size, zone, isIsolated }
  * options: { page = 1, limit = 20, sort = 'label' }
  */
 async function getCages(filters = {}, options = {}) {
@@ -55,6 +66,119 @@ async function getCages(filters = {}, options = {}) {
 }
 
 /**
+ * Lấy sơ đồ chuồng theo 2 khu vực thực tế:
+ * - holding: zone='Holding' (khu chuồng chờ — bên trong tách riêng tiểu khu normal và isolated)
+ * - inpatient: zone='InpatientWard' (khu nội trú — bên trong tách riêng tiểu khu normal và isolated)
+ * Mỗi khu và tiểu khu đều có { maxRow, maxCol, cages } sắp xếp gridRow ASC, gridCol ASC, kèm activeAssignment nếu đang Occupied.
+ */
+async function getCageLayout() {
+  const CageAssignment = require('../models/CageAssignment');
+  const InpatientRecord = require('../models/InpatientRecord');
+
+  const [allCages, openAssignments, openInpatients] = await Promise.all([
+    Cage.find({}).sort({ gridRow: 1, gridCol: 1, label: 1 }).lean(),
+    CageAssignment.find({ releasedAt: null })
+      .select('_id cageId orderId assignedAt')
+      .populate({
+        path: 'orderId',
+        select: 'code date derivedStatus petId',
+        populate: { path: 'petId', select: 'code name species breed weight' },
+      })
+      .lean(),
+    InpatientRecord.find({ status: 'Admitted' })
+      .select('_id cageId orderId petId admittedAt')
+      .populate('petId', 'code name species breed weight')
+      .populate('orderId', 'code date derivedStatus')
+      .lean(),
+  ]);
+
+  const assignmentByCageId = new Map();
+  for (const assign of openAssignments) {
+    const cageKey = String(assign.cageId);
+    const order = assign.orderId && typeof assign.orderId === 'object' ? assign.orderId : null;
+    const pet = order && order.petId && typeof order.petId === 'object' ? order.petId : null;
+    assignmentByCageId.set(cageKey, {
+      assignmentId: assign._id,
+      orderId: order ? order._id : assign.orderId || null,
+      orderCode: order ? order.code : null,
+      assignedAt: assign.assignedAt || null,
+      pet: pet
+        ? {
+            _id: pet._id,
+            code: pet.code,
+            name: pet.name,
+            species: pet.species,
+            breed: pet.breed,
+            weight: pet.weight,
+          }
+        : null,
+    });
+  }
+
+  for (const inp of openInpatients) {
+    const cageKey = String(inp.cageId);
+    if (assignmentByCageId.has(cageKey)) continue;
+    const order = inp.orderId && typeof inp.orderId === 'object' ? inp.orderId : null;
+    const pet = inp.petId && typeof inp.petId === 'object' ? inp.petId : null;
+    assignmentByCageId.set(cageKey, {
+      assignmentId: null,
+      inpatientRecordId: inp._id,
+      orderId: order ? order._id : inp.orderId || null,
+      orderCode: order ? order.code : null,
+      assignedAt: inp.admittedAt || null,
+      pet: pet
+        ? {
+            _id: pet._id,
+            code: pet.code,
+            name: pet.name,
+            species: pet.species,
+            breed: pet.breed,
+            weight: pet.weight,
+          }
+        : null,
+    });
+  }
+
+  const enrichedCages = allCages.map((cage) => ({
+    ...cage,
+    activeAssignment:
+      cage.status === 'Occupied' ? assignmentByCageId.get(String(cage._id)) || null : null,
+  }));
+
+  const buildSubGrid = (cages) => {
+    let maxRow = 0;
+    let maxCol = 0;
+    for (const c of cages) {
+      if (typeof c.gridRow === 'number' && c.gridRow > maxRow) maxRow = c.gridRow;
+      if (typeof c.gridCol === 'number' && c.gridCol > maxCol) maxCol = c.gridCol;
+    }
+    return { maxRow, maxCol, cages };
+  };
+
+  const buildZoneGrid = (cages) => {
+    const normalCages = cages.filter((c) => !c.isIsolated);
+    const isolatedCages = cages.filter((c) => Boolean(c.isIsolated));
+    return {
+      ...buildSubGrid(cages),
+      normal: buildSubGrid(normalCages),
+      isolated: buildSubGrid(isolatedCages),
+    };
+  };
+
+  const holdingCages = enrichedCages.filter((c) => c.zone === 'Holding');
+  const inpatientCages = enrichedCages.filter((c) => c.zone === 'InpatientWard');
+
+  return {
+    totalCages: enrichedCages.length,
+    zones: {
+      holding: buildZoneGrid(holdingCages),
+      inpatient: buildZoneGrid(inpatientCages),
+    },
+    cages: enrichedCages,
+  };
+}
+
+/**
  * Get a single cage by id.
  */
 async function getCageById(id) {
@@ -65,9 +189,29 @@ async function getCageById(id) {
 
 /**
  * Update a cage by id.
+ * Nếu thay đổi cấu trúc/tọa độ (zone, isIsolated, size, maxWeightKg, gridRow, gridCol):
+ * cập nhật nguyên tử với điều kiện status = 'Available' để chặn sửa chuồng đang có thú cưng (409).
  */
 async function updateCage(id, data) {
+  const modifiesStructure = STRUCTURAL_CAGE_FIELDS.some((field) => data[field] !== undefined);
+
   try {
+    if (modifiesStructure && typeof Cage.findOneAndUpdate === 'function') {
+      const updated = await Cage.findOneAndUpdate(
+        { _id: id, status: 'Available' },
+        data,
+        { returnDocument: 'after', runValidators: true }
+      );
+      if (updated) return updated;
+
+      const existing = await Cage.findById(id);
+      if (!existing) throw new ServiceError('Không tìm thấy chuồng', 404);
+      throw new ServiceError(
+        'Không thể sửa cấu hình hoặc di chuyển tọa độ chuồng đang có thú cưng (Occupied)',
+        409
+      );
+    }
+
     const cage = await Cage.findByIdAndUpdate(id, data, {
       new: true,
       runValidators: true,
@@ -77,6 +221,43 @@ async function updateCage(id, data) {
   } catch (err) {
     handleError(err);
   }
+}
+
+/**
+ * Admin xóa chuồng khỏi sơ đồ:
+ * - Chặn (409) nếu chuồng đang Occupied.
+ * - Chặn (409) nếu chuồng đã từng có lịch sử CageAssignment / InpatientRecord / AppointmentOrder (bảo toàn audit BR-22).
+ */
+async function deleteCage(id) {
+  const CageAssignment = require('../models/CageAssignment');
+  const InpatientRecord = require('../models/InpatientRecord');
+  const AppointmentOrder = require('../models/AppointmentOrder');
+
+  const existing = await Cage.findById(id).lean();
+  if (!existing) throw new ServiceError('Không tìm thấy chuồng', 404);
+  if (existing.status === 'Occupied') {
+    throw new ServiceError('Không thể xóa chuồng đang có thú cưng (Occupied)', 409);
+  }
+
+  const [hasAssignment, hasInpatient, hasReservedOrder] = await Promise.all([
+    CageAssignment.exists({ cageId: id }),
+    InpatientRecord.exists({ cageId: id }),
+    AppointmentOrder.exists({ reservedCageId: id }),
+  ]);
+
+  if (hasAssignment || hasInpatient || hasReservedOrder) {
+    throw new ServiceError(
+      'Chuồng đã có lịch sử sử dụng/phân công, không thể xóa để bảo toàn dữ liệu kiểm toán (BR-22)',
+      409
+    );
+  }
+
+  const deleted = await Cage.findOneAndDelete({ _id: id, status: 'Available' }).lean();
+  if (!deleted) {
+    throw new ServiceError('Chuồng vừa chuyển trạng thái Occupied, không thể xóa', 409);
+  }
+
+  return deleted;
 }
 
 // Tải trọng tối đa theo kích thước chuồng (BR-11: S <= 5kg, M: 5-15kg, L: 15-30kg, XL: > 30kg)
@@ -154,6 +335,8 @@ module.exports = {
   canCageAccommodatePet,
   createCage,
   getCages,
+  getCageLayout,
   getCageById,
   updateCage,
+  deleteCage,
 };

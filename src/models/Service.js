@@ -19,6 +19,7 @@ const serviceSchema = new mongoose.Schema(
     },
     defaultDuration: { type: Number, min: 0 },
     basePrice: { type: Number, min: 0 },
+    defaultRoomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room', default: null },
     status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
     description: String,
   },

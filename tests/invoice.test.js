@@ -126,8 +126,8 @@ beforeAll(async () => {
   ]);
 
   [holdingCage, wardCage] = await Cage.create([
-    { label: 'H-INV-01', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, status: 'Occupied' },
-    { label: 'W-INV-01', size: 'S', maxWeightKg: 5, zone: 'InpatientWard', isIsolated: false, status: 'Occupied' },
+    { label: 'H-INV-01', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
+    { label: 'W-INV-01', size: 'S', maxWeightKg: 5, zone: 'InpatientWard', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
   ]);
 });
 

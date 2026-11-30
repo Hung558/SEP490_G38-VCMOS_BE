@@ -25,4 +25,12 @@ router.get(
   userController.listStaff
 );
 
+// Lễ tân / Admin xem chi tiết hàng đợi đang khám & đang chờ của 1 bác sĩ
+router.get(
+  '/staff/:staffId/queue',
+  protect,
+  authorize('Receptionist', 'Admin'),
+  userController.getStaffQueueDetail
+);
+
 module.exports = router;

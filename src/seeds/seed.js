@@ -60,10 +60,17 @@ const seed = async () => {
     createdBy: vet._id,
   });
 
+  const Room = mongoose.models.Room;
+  const [groomingRoom, paraclinicalRoom] = await Room.create([
+    { code: 'RM-000001', name: 'Grooming Room', roomType: 'Grooming', allowedRole: 'Groomer', status: 'Active' },
+    { code: 'RM-000002', name: 'Paraclinical Room', roomType: 'Paraclinical', allowedRole: 'Veterinarian', status: 'Active' },
+  ]);
+
   const service = await Service.create({
     code: 'SRV-000001', name: 'Khám tổng quát', category: 'Examination', defaultDuration: 30, basePrice: 150000,
     description: 'Khám sức khoẻ tổng quát cho thú cưng',
   });
+  void groomingRoom;
 
   const product = await Product.create({
     code: 'PRD-000001', name: 'Amoxicillin 250mg', category: 'Medicine', unit: 'viên', unitPrice: 5000,
@@ -79,7 +86,15 @@ const seed = async () => {
     assignedStaffId: vet._id, status: 'Done', queueNo: 1, enqueueAt: new Date(), dequeueAt: new Date(),
   });
 
-  const cage = await Cage.create({ label: 'C-01', size: 'M', isIsolated: false, status: 'Occupied' });
+  const cage = await Cage.create({
+    label: 'C-01',
+    size: 'M',
+    zone: 'Holding',
+    isIsolated: false,
+    gridRow: 1,
+    gridCol: 1,
+    status: 'Occupied',
+  });
 
   await CageAssignment.create({ cageId: cage._id, orderId: order._id, assignedById: vet._id });
 
@@ -94,7 +109,9 @@ const seed = async () => {
   });
 
   await SubtaskRequest.create({
-    appointmentServiceId: apptService._id, requestedById: vet._id, assignedStaffId: vet._id,
+    code: 'SUB-000001',
+    appointmentServiceId: apptService._id, roomId: paraclinicalRoom._id, requestedById: vet._id, assignedStaffId: vet._id,
+    claimedAt: new Date(),
     taskType: 'Xét nghiệm máu', instructions: 'Công thức máu toàn phần',
     resultText: 'Bạch cầu tăng nhẹ', status: 'Completed', completedAt: new Date(),
   });

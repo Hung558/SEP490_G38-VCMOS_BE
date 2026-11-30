@@ -5,7 +5,8 @@ const {
   validateForgotPassword,
   validateResetPassword,
   validateChangeMyPassword,
-  validateListStaff
+  validateListStaff,
+  validateStaffIdParam,
 } = require('../validators/user.validator');
 
 // Lấy id từ token (req.user do protect gán), không nhận id từ client để chống xem profile người khác
@@ -132,6 +133,16 @@ const listStaff = async (req, res) => {
       return res.status(400).json({ message: 'Dữ liệu không hợp lệ', errors });
     }
 
+    let includeWorkload = false;
+    if (query.includeWorkload !== undefined) {
+      includeWorkload = query.includeWorkload === true || query.includeWorkload === 'true';
+    } else if (
+      req.user?.role === 'Receptionist' &&
+      (query.role === 'Veterinarian' || Boolean(query.serviceId))
+    ) {
+      includeWorkload = true;
+    }
+
     const result = await userService.listStaff({
       role: query.role,
       status: query.status,
@@ -141,6 +152,7 @@ const listStaff = async (req, res) => {
       shift: query.shift ? query.shift.trim().toUpperCase() : undefined,
       time: query.time ? query.time.trim() : undefined,
       serviceId: query.serviceId ? query.serviceId.trim() : undefined,
+      includeWorkload,
       page: query.page ? Number(query.page) : undefined,
       limit: query.limit ? Number(query.limit) : undefined,
     });
@@ -148,6 +160,23 @@ const listStaff = async (req, res) => {
     res.status(200).json(result);
   } catch (err) {
     res.status(err.statusCode || 500).json({ message: err.message });
+  }
+};
+
+const getStaffQueueDetail = async (req, res) => {
+  try {
+    const { isValid, errors } = validateStaffIdParam(req.params.staffId);
+    if (!isValid) {
+      return res.status(400).json({ message: 'Dữ liệu không hợp lệ', errors });
+    }
+
+    const data = await userService.getStaffQueueDetail(req.params.staffId.trim());
+    return res.status(200).json({
+      message: 'Lấy chi tiết hàng đợi của bác sĩ thành công',
+      data,
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ message: err.message });
   }
 };
 
@@ -160,5 +189,6 @@ module.exports = {
   resetPassword,
   sendChangePasswordOtp,
   changeMyPassword,
-  listStaff
+  listStaff,
+  getStaffQueueDetail,
 };

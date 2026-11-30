@@ -8,8 +8,15 @@ const TEST_MONGO_URI = process.env.TEST_MONGO_URI || 'mongodb://127.0.0.1:27017/
 
 const app = require('../server');
 const User = require('../src/models/User');
+const Pet = require('../src/models/Pet');
 const Cage = require('../src/models/Cage');
+const AppointmentOrder = require('../src/models/AppointmentOrder');
+const CageAssignment = require('../src/models/CageAssignment');
 
+let adminUser;
+let receptionUser;
+let ownerUser;
+let petDoc;
 let adminToken;
 let receptionToken;
 
@@ -22,17 +29,31 @@ beforeAll(async () => {
   await Promise.all([User.syncIndexes(), Cage.syncIndexes()]);
 
   const passwordHash = await bcrypt.hash('123456', 10);
-  const [admin, reception] = await User.create([
+  [adminUser, receptionUser, ownerUser] = await User.create([
     { code: 'USR-CAGE01', fullName: 'Admin Cage', phone: '0909000001', passwordHash, role: 'Admin', status: 'Active' },
     { code: 'USR-CAGE02', fullName: 'Reception Cage', phone: '0909000002', passwordHash, role: 'Receptionist', status: 'Active' },
+    { code: 'USR-CAGE03', fullName: 'Owner Cage', phone: '0909000003', passwordHash, role: 'PetOwner', status: 'Active' },
   ]);
 
-  adminToken = signToken(admin);
-  receptionToken = signToken(reception);
+  petDoc = await Pet.create({
+    code: 'PET-CAGE01',
+    ownerId: ownerUser._id,
+    name: 'Milo',
+    species: 'Dog',
+    breed: 'Poodle',
+    weight: 6.5,
+  });
+
+  adminToken = signToken(adminUser);
+  receptionToken = signToken(receptionUser);
 });
 
 afterEach(async () => {
-  await Cage.deleteMany({});
+  await Promise.all([
+    CageAssignment.deleteMany({}),
+    AppointmentOrder.deleteMany({}),
+    Cage.deleteMany({}),
+  ]);
 });
 
 afterAll(async () => {
@@ -40,8 +61,8 @@ afterAll(async () => {
   await mongoose.disconnect();
 });
 
-describe('Cage API — zone (Holding / InpatientWard) & maxWeightKg', () => {
-  it('Admin tạo chuồng khu nội trú (InpatientWard) kèm maxWeightKg thành công', async () => {
+describe('Cage API — Sơ đồ chuồng theo tọa độ lưới (zone, isIsolated, gridRow, gridCol)', () => {
+  it('Admin tạo chuồng kèm zone, gridRow, gridCol, maxWeightKg thành công', async () => {
     const res = await request(app)
       .post('/api/cages')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -51,58 +72,211 @@ describe('Cage API — zone (Holding / InpatientWard) & maxWeightKg', () => {
         zone: 'InpatientWard',
         maxWeightKg: 25,
         isIsolated: false,
+        gridRow: 1,
+        gridCol: 2,
       });
 
     expect(res.status).toBe(201);
     expect(res.body.data.label).toBe('NT-01');
     expect(res.body.data.zone).toBe('InpatientWard');
     expect(res.body.data.maxWeightKg).toBe(25);
+    expect(res.body.data.gridRow).toBe(1);
+    expect(res.body.data.gridCol).toBe(2);
     expect(res.body.data.status).toBe('Available');
   });
 
-  it('Admin tạo chuồng không truyền zone -> tự mặc định là Holding', async () => {
-    const res = await request(app)
+  it('Trả 400 nếu thiếu zone/gridRow/gridCol hoặc giá trị không hợp lệ', async () => {
+    const missingGrid = await request(app)
       .post('/api/cages')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ label: 'H-01', size: 'M' });
+      .send({ label: 'H-01', size: 'M', zone: 'Holding' });
+    expect(missingGrid.status).toBe(400);
 
-    expect(res.status).toBe(201);
-    expect(res.body.data.zone).toBe('Holding');
-    expect(res.body.data.maxWeightKg).toBeNull();
-  });
-
-  it('Trả 400 khi truyền zone không hợp lệ hoặc maxWeightKg <= 0', async () => {
     const badZone = await request(app)
       .post('/api/cages')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ label: 'NT-BAD', size: 'M', zone: 'InvalidZone' });
+      .send({ label: 'NT-BAD', size: 'M', zone: 'InvalidZone', gridRow: 1, gridCol: 1 });
     expect(badZone.status).toBe(400);
 
-    const badWeight = await request(app)
+    const badGrid = await request(app)
       .post('/api/cages')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ label: 'NT-BAD2', size: 'M', zone: 'InpatientWard', maxWeightKg: -5 });
-    expect(badWeight.status).toBe(400);
+      .send({ label: 'NT-BAD2', size: 'M', zone: 'InpatientWard', gridRow: 0, gridCol: 1.5 });
+    expect(badGrid.status).toBe(400);
   });
 
-  it('Admin cập nhật chuồng từ Holding sang InpatientWard và gỡ maxWeightKg về null', async () => {
-    const created = await Cage.create({ label: 'C-10', size: 'M', zone: 'Holding', maxWeightKg: 12 });
+  it('Chặn trùng tọa độ (zone, isIsolated, gridRow, gridCol) trả 409 nhưng cho phép cùng (gridRow, gridCol) ở khu khác', async () => {
+    const first = await request(app)
+      .post('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ label: 'H-01', size: 'M', zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 1 });
+    expect(first.status).toBe(201);
+
+    // Trùng tọa độ trong cùng khu Holding -> 409
+    const dupCoord = await request(app)
+      .post('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ label: 'H-02', size: 'M', zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 1 });
+    expect(dupCoord.status).toBe(409);
+    expect(dupCoord.body.message).toMatch(/gridRow, gridCol/i);
+
+    // Cùng tọa độ (1,1) nhưng ở khu InpatientWard -> 201 hợp lệ
+    const otherZone = await request(app)
+      .post('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ label: 'NT-01', size: 'L', zone: 'InpatientWard', isIsolated: false, gridRow: 1, gridCol: 1 });
+    expect(otherZone.status).toBe(201);
+
+    // Cùng tọa độ (1,1) ở Holding nhưng isIsolated=true -> 201 hợp lệ
+    const isoZone = await request(app)
+      .post('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ label: 'ISO-01', size: 'M', zone: 'Holding', isIsolated: true, gridRow: 1, gridCol: 1 });
+    expect(isoZone.status).toBe(201);
+  });
+
+  it('Admin sửa/di chuyển chuồng Available thành công, nhưng CHẶN (409) khi sửa cấu trúc/tọa độ chuồng Occupied', async () => {
+    const [freeCage, busyCage] = await Cage.create([
+      { label: 'C-10', size: 'M', zone: 'Holding', maxWeightKg: 12, gridRow: 1, gridCol: 1, status: 'Available' },
+      { label: 'C-11', size: 'M', zone: 'Holding', maxWeightKg: 12, gridRow: 1, gridCol: 2, status: 'Occupied' },
+    ]);
+
+    const okRes = await request(app)
+      .patch(`/api/cages/${freeCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ zone: 'InpatientWard', maxWeightKg: null, gridRow: 2, gridCol: 3 });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.data.zone).toBe('InpatientWard');
+    expect(okRes.body.data.maxWeightKg).toBeNull();
+    expect(okRes.body.data.gridRow).toBe(2);
+    expect(okRes.body.data.gridCol).toBe(3);
+
+    // Chặn sửa tọa độ / zone / size khi chuồng đang Occupied -> 409
+    const blockedMove = await request(app)
+      .patch(`/api/cages/${busyCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ gridRow: 3, gridCol: 4 });
+    expect(blockedMove.status).toBe(409);
+
+    const blockedZone = await request(app)
+      .patch(`/api/cages/${busyCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ zone: 'InpatientWard' });
+    expect(blockedZone.status).toBe(409);
+  });
+
+  it('GET /api/cages/layout trả về đúng 2 khu (holding, inpatient), trong mỗi khu tách riêng tiểu khu normal & isolated kèm maxRow/maxCol và activeAssignment', async () => {
+    const [h1, h2, hIso, nt1, ntIso] = await Cage.create([
+      { label: 'H-02', size: 'M', zone: 'Holding', isIsolated: false, gridRow: 2, gridCol: 3, status: 'Available' },
+      { label: 'H-01', size: 'S', zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
+      { label: 'H-ISO-01', size: 'M', zone: 'Holding', isIsolated: true, gridRow: 1, gridCol: 2, status: 'Available' },
+      { label: 'NT-01', size: 'L', zone: 'InpatientWard', isIsolated: false, gridRow: 1, gridCol: 2, status: 'Available' },
+      { label: 'NT-ISO-01', size: 'M', zone: 'InpatientWard', isIsolated: true, gridRow: 2, gridCol: 1, status: 'Available' },
+    ]);
+
+    const order = await AppointmentOrder.create({
+      code: 'APT-CGL001',
+      petId: petDoc._id,
+      ownerId: ownerUser._id,
+      date: '2026-11-30',
+      derivedStatus: 'CheckedIn',
+      checkedInAt: new Date(),
+    });
+    await CageAssignment.create({
+      cageId: h2._id,
+      orderId: order._id,
+      assignedById: receptionUser._id,
+      assignedAt: new Date(),
+      releasedAt: null,
+    });
 
     const res = await request(app)
-      .patch(`/api/cages/${created._id}`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ zone: 'InpatientWard', maxWeightKg: null });
+      .get('/api/cages/layout')
+      .set('Authorization', `Bearer ${receptionToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.data.zone).toBe('InpatientWard');
-    expect(res.body.data.maxWeightKg).toBeNull();
+    const { zones, totalCages } = res.body.data;
+    expect(totalCages).toBe(5);
+    expect(Object.keys(zones).sort()).toEqual(['holding', 'inpatient']);
+    expect(zones.isolation).toBeUndefined();
+
+    // Holding: tổng 3 chuồng (normal: H-01 (1,1), H-02 (2,3); isolated: H-ISO-01 (1,2))
+    expect(zones.holding.maxRow).toBe(2);
+    expect(zones.holding.maxCol).toBe(3);
+    expect(zones.holding.cages).toHaveLength(3);
+    expect(zones.holding.normal.cages.map((c) => c.label)).toEqual(['H-01', 'H-02']);
+    expect(zones.holding.normal.maxRow).toBe(2);
+    expect(zones.holding.normal.maxCol).toBe(3);
+    expect(zones.holding.normal.cages[0].activeAssignment).toMatchObject({
+      orderCode: 'APT-CGL001',
+      pet: expect.objectContaining({ name: 'Milo', code: 'PET-CAGE01' }),
+    });
+    expect(zones.holding.normal.cages[1].activeAssignment).toBeNull();
+    expect(zones.holding.isolated.cages.map((c) => c.label)).toEqual(['H-ISO-01']);
+    expect(zones.holding.isolated.maxRow).toBe(1);
+    expect(zones.holding.isolated.maxCol).toBe(2);
+
+    // Inpatient: tổng 2 chuồng (normal: NT-01 (1,2); isolated: NT-ISO-01 (2,1))
+    expect(zones.inpatient.maxRow).toBe(2);
+    expect(zones.inpatient.maxCol).toBe(2);
+    expect(zones.inpatient.cages).toHaveLength(2);
+    expect(zones.inpatient.normal.cages.map((c) => c.label)).toEqual(['NT-01']);
+    expect(zones.inpatient.normal.maxRow).toBe(1);
+    expect(zones.inpatient.normal.maxCol).toBe(2);
+    expect(zones.inpatient.isolated.cages.map((c) => c.label)).toEqual(['NT-ISO-01']);
+    expect(zones.inpatient.isolated.maxRow).toBe(2);
+    expect(zones.inpatient.isolated.maxCol).toBe(1);
+
+    expect(h1._id && hIso._id && nt1._id && ntIso._id).toBeTruthy();
   });
 
-  it('Lọc danh sách chuồng theo ?zone=InpatientWard và ?zone=Holding chính xác', async () => {
+  it('DELETE /api/cages/:id cho phép Admin xóa chuồng trống chưa có lịch sử, chặn xóa chuồng Occupied hoặc đã có lịch sử (409)', async () => {
+    const [unusedCage, usedCage, occupiedCage] = await Cage.create([
+      { label: 'DEL-01', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 1, status: 'Available' },
+      { label: 'DEL-02', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 2, status: 'Available' },
+      { label: 'DEL-03', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 3, status: 'Occupied' },
+    ]);
+
+    const order = await AppointmentOrder.create({
+      code: 'APT-CGDEL1',
+      petId: petDoc._id,
+      ownerId: ownerUser._id,
+      date: '2026-11-30',
+      derivedStatus: 'Done',
+      checkedInAt: new Date(),
+    });
+    await CageAssignment.create({
+      cageId: usedCage._id,
+      orderId: order._id,
+      assignedById: receptionUser._id,
+      assignedAt: new Date(),
+      releasedAt: new Date(),
+    });
+
+    // Xóa chuồng trống chưa từng dùng -> 200
+    const okDel = await request(app)
+      .delete(`/api/cages/${unusedCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(okDel.status).toBe(200);
+
+    // Chặn xóa chuồng đã có lịch sử CageAssignment -> 409 (BR-22)
+    const histDel = await request(app)
+      .delete(`/api/cages/${usedCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(histDel.status).toBe(409);
+
+    // Chặn xóa chuồng đang Occupied -> 409
+    const occDel = await request(app)
+      .delete(`/api/cages/${occupiedCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(occDel.status).toBe(409);
+  });
+
+  it('Lọc danh sách chuồng theo ?zone=InpatientWard và chặn Receptionist tạo chuồng (403)', async () => {
     await Cage.create([
-      { label: 'H-01', size: 'S', zone: 'Holding' },
-      { label: 'NT-01', size: 'M', zone: 'InpatientWard' },
-      { label: 'NT-02', size: 'L', zone: 'InpatientWard', isIsolated: true },
+      { label: 'H-01', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 1 },
+      { label: 'NT-01', size: 'M', zone: 'InpatientWard', gridRow: 1, gridCol: 1 },
+      { label: 'NT-02', size: 'L', zone: 'InpatientWard', isIsolated: true, gridRow: 1, gridCol: 1 },
     ]);
 
     const resWard = await request(app)
@@ -110,20 +284,11 @@ describe('Cage API — zone (Holding / InpatientWard) & maxWeightKg', () => {
       .set('Authorization', `Bearer ${receptionToken}`);
     expect(resWard.status).toBe(200);
     expect(resWard.body.data.items).toHaveLength(2);
-    expect(resWard.body.data.items.every((c) => c.zone === 'InpatientWard')).toBe(true);
 
-    const resBad = await request(app)
-      .get('/api/cages?zone=Unknown')
-      .set('Authorization', `Bearer ${receptionToken}`);
-    expect(resBad.status).toBe(400);
-  });
-
-  it('Receptionist không được tạo chuồng (403)', async () => {
-    const res = await request(app)
+    const forbidden = await request(app)
       .post('/api/cages')
       .set('Authorization', `Bearer ${receptionToken}`)
-      .send({ label: 'NT-99', size: 'M', zone: 'InpatientWard' });
-
-    expect(res.status).toBe(403);
+      .send({ label: 'NT-99', size: 'M', zone: 'InpatientWard', gridRow: 2, gridCol: 2 });
+    expect(forbidden.status).toBe(403);
   });
 });

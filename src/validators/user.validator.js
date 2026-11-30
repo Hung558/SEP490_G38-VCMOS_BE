@@ -97,7 +97,19 @@ const validateChangeMyPassword = ({ otp, currentPassword, newPassword } = {}) =>
   return { isValid: Object.keys(errors).length === 0, errors };
 };
 
-const validateListStaff = ({ role, status, search, workDate, date, shift, time, serviceId, page, limit } = {}) => {
+const validateListStaff = ({
+  role,
+  status,
+  search,
+  workDate,
+  date,
+  shift,
+  time,
+  serviceId,
+  includeWorkload,
+  page,
+  limit,
+} = {}) => {
   const errors = {};
 
   if (role !== undefined && !STAFF_ROLES.includes(role)) {
@@ -124,6 +136,14 @@ const validateListStaff = ({ role, status, search, workDate, date, shift, time, 
   if (serviceId !== undefined && (typeof serviceId !== 'string' || !isValidObjectId(serviceId.trim()))) {
     errors.serviceId = 'Mã dịch vụ (serviceId) không hợp lệ';
   }
+  if (
+    includeWorkload !== undefined &&
+    typeof includeWorkload !== 'boolean' &&
+    includeWorkload !== 'true' &&
+    includeWorkload !== 'false'
+  ) {
+    errors.includeWorkload = 'includeWorkload phải là true hoặc false';
+  }
   if (page !== undefined && !/^\d+$/.test(page)) errors.page = 'page phải là số nguyên dương';
   else if (page !== undefined && Number(page) < 1) errors.page = 'page phải là số nguyên dương';
 
@@ -134,11 +154,19 @@ const validateListStaff = ({ role, status, search, workDate, date, shift, time, 
   return { isValid: Object.keys(errors).length === 0, errors };
 };
 
+const validateStaffIdParam = (staffId) => {
+  if (typeof staffId !== 'string' || !isValidObjectId(staffId.trim())) {
+    return { isValid: false, errors: { staffId: 'Mã nhân sự (staffId) không hợp lệ' } };
+  }
+  return { isValid: true, errors: {} };
+};
+
 module.exports = {
   validateUpdateMyProfile,
   validateVerifyMyEmail,
   validateForgotPassword,
   validateResetPassword,
   validateChangeMyPassword,
-  validateListStaff
+  validateListStaff,
+  validateStaffIdParam,
 };

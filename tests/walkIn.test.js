@@ -105,7 +105,10 @@ beforeAll(async () => {
   availableCage = await Cage.create({
     label: 'CAG-S01',
     size: 'S',
+    zone: 'Holding',
     isIsolated: false,
+    gridRow: 1,
+    gridCol: 1,
     status: 'Available',
   });
 });
@@ -443,6 +446,8 @@ describe('Walk-in Customer Reception & BR-04 Activation (/api/appointment-orders
         maxWeightKg: 10,
         zone: 'Holding',
         isIsolated: false,
+        gridRow: 2,
+        gridCol: 1,
         status: 'Available',
       });
 
@@ -471,6 +476,8 @@ describe('Walk-in Customer Reception & BR-04 Activation (/api/appointment-orders
         maxWeightKg: 20,
         zone: 'Holding',
         isIsolated: true,
+        gridRow: 1,
+        gridCol: 1,
         status: 'Available',
       });
 

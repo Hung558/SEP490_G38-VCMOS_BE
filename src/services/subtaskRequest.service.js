@@ -1,24 +1,26 @@
+const crypto = require('crypto');
 const SubtaskRequest = require('../models/SubtaskRequest');
 const AppointmentService = require('../models/AppointmentService');
 const AppointmentOrder = require('../models/AppointmentOrder');
 const MedicalRecord = require('../models/MedicalRecord');
 const Service = require('../models/Service');
+const Room = require('../models/Room');
 const User = require('../models/User');
 const cloudinary = require('../config/cloudinary');
 const { resolveServiceRequiredRole } = require('./service.service');
-const {
-  findStaffBusyBlock,
-  getShiftFromTime,
-  currentTimeVN,
-} = require('./staffSchedule.service');
+const { getDefaultRoomByType } = require('./room.service');
 
 const SUBTASK_STAFF_ROLES = ['Veterinarian', 'Groomer'];
 const SUBTASK_CLOUDINARY_FOLDER = 'subtask-results';
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // BR-24: bỏ 0/O/1/I
+const CODE_LENGTH = 6;
+const MAX_CODE_RETRIES = 5;
 
 const SUBTASK_POPULATE = [
   { path: 'requestedById', select: 'code fullName role' },
   { path: 'assignedStaffId', select: 'code fullName role' },
-  { path: 'serviceId', select: 'code name category requiredRole' },
+  { path: 'serviceId', select: 'code name category requiredRole defaultRoomId' },
+  { path: 'roomId', select: 'code name roomType allowedRole status' },
   {
     path: 'appointmentServiceId',
     select: 'orderId serviceId sequenceNo status isEmergency',
@@ -43,6 +45,19 @@ const httpError = (statusCode, message, errors) => {
   return err;
 };
 
+const generateSubtaskCode = () => {
+  let suffix = '';
+  for (let i = 0; i < CODE_LENGTH; i++) {
+    suffix += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+  }
+  return `SUB-${suffix}`;
+};
+
+const isDuplicateCodeError = (err) =>
+  err &&
+  err.code === 11000 &&
+  Boolean(err.keyPattern?.code || String(err.message || '').includes('code'));
+
 const uploadResultImageBuffer = (buffer, folder) =>
   new Promise((resolve, reject) => {
     cloudinary.uploader
@@ -64,13 +79,28 @@ const deleteCloudinaryImage = async (publicId) => {
 const findPopulatedSubtaskById = (subtaskId) =>
   SubtaskRequest.findById(subtaskId).populate(SUBTASK_POPULATE).lean();
 
+const matchesSearch = (subtask, keyword) => {
+  if (!keyword) return true;
+  const q = keyword.toLowerCase();
+  const pet = subtask.appointmentServiceId?.orderId?.petId;
+  const candidates = [
+    subtask.code,
+    subtask.taskType,
+    subtask.instructions,
+    pet?.name,
+    pet?.code,
+    subtask.appointmentServiceId?.orderId?.code,
+  ];
+  return candidates.some((val) => typeof val === 'string' && val.toLowerCase().includes(q));
+};
+
 /**
- * 1. Bác sĩ chính chỉ định yêu cầu cận lâm sàng / dịch vụ phụ (UC-33, POST /api/subtask-requests)
- * - Chỉ bác sĩ được phân công phụ trách ca khám chính (đang InProgress) mới được tạo yêu cầu.
- * - Nhân sự thực hiện phải đang Active và có vai trò Veterinarian hoặc Groomer.
+ * 1. Bác sĩ chính tạo yêu cầu cận lâm sàng / dịch vụ phụ (UC-33, POST /api/subtask-requests)
+ * - Đẩy vào hàng đợi chung của Phòng chuyên dụng (roomId) với status='Pending', assignedStaffId=null.
+ * - Tự sinh mã SUB-XXXXXX theo chuẩn BR-24.
  */
 const createSubtaskRequest = async (requesterId, payload) => {
-  const { appointmentServiceId, serviceId, assignedStaffId, taskType, instructions } = payload;
+  const { appointmentServiceId, serviceId, roomId, taskType, instructions } = payload;
 
   const appointmentService = await AppointmentService.findById(appointmentServiceId)
     .select('orderId assignedStaffId status scheduledStart')
@@ -101,23 +131,11 @@ const createSubtaskRequest = async (requesterId, payload) => {
     throw httpError(409, 'Bệnh án của ca khám này đã được khóa (Finalized), không thể tạo thêm yêu cầu');
   }
 
-  const assignedStaff = await User.findById(assignedStaffId).select('fullName role status').lean();
-  if (!assignedStaff) {
-    throw httpError(404, 'Không tìm thấy nhân sự được phân công');
-  }
-  if (!SUBTASK_STAFF_ROLES.includes(assignedStaff.role)) {
-    throw httpError(
-      400,
-      'Nhân sự thực hiện cận lâm sàng / dịch vụ phụ phải có vai trò Veterinarian hoặc Groomer'
-    );
-  }
-  if (assignedStaff.status !== 'Active') {
-    throw httpError(400, 'Nhân sự được phân công hiện không ở trạng thái hoạt động (Active)');
-  }
-
+  let requestedService = null;
+  let expectedRole = null;
   if (serviceId) {
-    const requestedService = await Service.findById(serviceId)
-      .select('name category requiredRole status')
+    requestedService = await Service.findById(serviceId)
+      .select('name category requiredRole defaultRoomId status')
       .lean();
     if (!requestedService) {
       throw httpError(404, 'Không tìm thấy dịch vụ được chỉ định cho công việc phụ');
@@ -125,63 +143,139 @@ const createSubtaskRequest = async (requesterId, payload) => {
     if (requestedService.status !== 'Active') {
       throw httpError(400, `Dịch vụ "${requestedService.name}" hiện không hoạt động`);
     }
-    const expectedRole = resolveServiceRequiredRole(requestedService);
-    if (expectedRole && assignedStaff.role !== expectedRole) {
+    expectedRole = resolveServiceRequiredRole(requestedService);
+  }
+
+  // Xác định phòng chuyên dụng: ưu tiên roomId truyền lên -> service.defaultRoomId -> phòng mặc định theo loại
+  let targetRoom = null;
+  if (roomId) {
+    targetRoom = await Room.findById(roomId).lean();
+    if (!targetRoom) {
+      throw httpError(404, 'Không tìm thấy phòng chuyên dụng được chọn');
+    }
+    if (targetRoom.status !== 'Active') {
+      throw httpError(400, `Phòng "${targetRoom.name}" hiện không ở trạng thái hoạt động (Active)`);
+    }
+    if (expectedRole && targetRoom.allowedRole !== expectedRole) {
       throw httpError(
         400,
-        `Dịch vụ "${requestedService.name}" yêu cầu nhân sự có vai trò ${expectedRole}`
+        `Dịch vụ "${requestedService.name}" yêu cầu vai trò ${expectedRole}, không khớp với phòng "${targetRoom.name}" (${targetRoom.allowedRole})`
       );
+    }
+  } else if (requestedService?.defaultRoomId) {
+    const svcRoom = await Room.findById(requestedService.defaultRoomId).lean();
+    if (svcRoom && svcRoom.status === 'Active') {
+      targetRoom = svcRoom;
     }
   }
 
-  // Kiểm tra nhân sự có báo bận vào ca thực hiện hôm đó không (StaffSchedule Blacklist)
-  const parentOrder = await AppointmentOrder.findById(appointmentService.orderId)
-    .select('date slotStart')
-    .lean();
-  if (parentOrder && parentOrder.date) {
-    const targetShift = getShiftFromTime(
-      appointmentService.scheduledStart || parentOrder.slotStart || currentTimeVN()
-    );
-    const busyRecord = await findStaffBusyBlock({
-      staffId: assignedStaffId,
-      date: parentOrder.date,
-      shift: targetShift,
-    });
-    if (busyRecord) {
-      throw httpError(
-        409,
-        `Nhân sự "${assignedStaff.fullName}" đã báo bận vào ca ${targetShift} ngày ${parentOrder.date}`
-      );
+  if (!targetRoom) {
+    const inferredType =
+      expectedRole === 'Groomer' || requestedService?.category === 'Grooming'
+        ? 'Grooming'
+        : 'Paraclinical';
+    targetRoom = await getDefaultRoomByType(inferredType);
+  }
+
+  if (!targetRoom) {
+    throw httpError(400, 'Hiện không có phòng chuyên dụng đang hoạt động để tiếp nhận công việc này');
+  }
+
+  for (let attempt = 1; attempt <= MAX_CODE_RETRIES; attempt++) {
+    try {
+      const created = await SubtaskRequest.create({
+        code: generateSubtaskCode(),
+        appointmentServiceId,
+        serviceId: serviceId || null,
+        roomId: targetRoom._id,
+        requestedById: requesterId,
+        assignedStaffId: null,
+        claimedAt: null,
+        taskType,
+        instructions,
+        status: 'Pending',
+        completedAt: null,
+      });
+
+      return findPopulatedSubtaskById(created._id);
+    } catch (err) {
+      if (isDuplicateCodeError(err)) continue;
+      throw err;
     }
   }
 
-  const created = await SubtaskRequest.create({
-    appointmentServiceId,
-    serviceId: serviceId || null,
-    requestedById: requesterId,
-    assignedStaffId,
-    taskType,
-    instructions,
-    status: 'Pending',
-    completedAt: null,
-  });
-
-  return findPopulatedSubtaskById(created._id);
+  throw httpError(500, 'Không thể sinh mã yêu cầu cận lâm sàng, vui lòng thử lại');
 };
 
 /**
- * 2. Nhân sự được phân công xem hàng đợi cận lâm sàng / dịch vụ phụ của chính mình (SCR-24, UC-34)
+ * 2a. Xem hàng đợi phòng chuyên dụng (Shared Room Queue) hoặc công việc đã nhận (myAssigned)
+ * - scope='room' (mặc định): các Subtask Pending (assignedStaffId=null) thuộc phòng có allowedRole === currentUser.role, FIFO.
+ * - scope='myAssigned': các Subtask do chính currentUser đã claim (InProgress hoặc Completed).
+ * - scope='all': gộp cả 2 nhóm trên.
  */
-const getMySubtaskQueue = async (staffId, { status } = {}) => {
-  const filter = { assignedStaffId: staffId };
-  if (status) {
-    filter.status = status;
+const listRoomSubtasks = async (currentUser, { roomId, search, scope = 'room', status } = {}) => {
+  if (!SUBTASK_STAFF_ROLES.includes(currentUser.role)) {
+    throw httpError(403, 'Chỉ Bác sĩ hoặc Groomer mới có quyền truy cập hàng đợi phòng chuyên dụng');
   }
 
-  // Lịch sử đã xong xếp mới nhất lên trước; hàng đợi đang chờ xếp theo thứ tự yêu cầu trước làm trước
-  const sortOrder = status === 'Completed' ? { completedAt: -1, createdAt: -1 } : { createdAt: 1 };
+  let allowedRoomIds = [];
+  if (scope === 'room' || scope === 'all') {
+    if (roomId) {
+      const targetRoom = await Room.findById(roomId).lean();
+      if (!targetRoom) {
+        throw httpError(404, 'Không tìm thấy phòng chuyên dụng');
+      }
+      if (targetRoom.allowedRole !== currentUser.role) {
+        throw httpError(403, 'Bạn không có quyền xem hàng đợi của phòng chuyên dụng này');
+      }
+      allowedRoomIds = [targetRoom._id];
+    } else {
+      const rooms = await Room.find({ allowedRole: currentUser.role, status: 'Active' })
+        .select('_id')
+        .lean();
+      allowedRoomIds = rooms.map((r) => r._id);
+    }
+  }
 
-  return SubtaskRequest.find(filter).populate(SUBTASK_POPULATE).sort(sortOrder).lean();
+  let filter;
+  if (scope === 'room') {
+    if (allowedRoomIds.length === 0) return [];
+    filter = {
+      roomId: { $in: allowedRoomIds },
+      status: 'Pending',
+      assignedStaffId: null,
+    };
+  } else if (scope === 'myAssigned') {
+    filter = { assignedStaffId: currentUser.id };
+    if (status) filter.status = status;
+    if (roomId) filter.roomId = roomId;
+  } else {
+    const roomBranch =
+      allowedRoomIds.length > 0
+        ? { roomId: { $in: allowedRoomIds }, status: 'Pending', assignedStaffId: null }
+        : null;
+    const myBranch = { assignedStaffId: currentUser.id, ...(roomId ? { roomId } : {}) };
+    filter = roomBranch ? { $or: [roomBranch, myBranch] } : myBranch;
+    if (status) {
+      filter = { $and: [filter, { status }] };
+    }
+  }
+
+  const sortOrder =
+    scope === 'myAssigned' && status === 'Completed'
+      ? { completedAt: -1, createdAt: -1 }
+      : { createdAt: 1 };
+
+  const items = await SubtaskRequest.find(filter).populate(SUBTASK_POPULATE).sort(sortOrder).lean();
+  return search ? items.filter((item) => matchesSearch(item, search)) : items;
+};
+
+/**
+ * 2b. Hàng đợi Sub-task của nhân sự (GET /api/subtask-requests/my-queue)
+ * - Mặc định trả về các Subtask đã nhận của chính mình (myAssigned), hỗ trợ thêm ?scope=room|myAssigned|all, ?roomId, ?search.
+ */
+const getMySubtaskQueue = async (currentUser, { status, roomId, search, scope = 'myAssigned' } = {}) => {
+  return listRoomSubtasks(currentUser, { status, roomId, search, scope });
 };
 
 /**
@@ -196,7 +290,6 @@ const getSubtasksByAppointmentServiceId = async (currentUser, appointmentService
     throw httpError(404, 'Không tìm thấy dịch vụ lịch hẹn');
   }
 
-  // BR-23: Chủ nuôi chỉ được xem dữ liệu khám bệnh của thú cưng thuộc sở hữu của mình
   if (currentUser.role === 'PetOwner') {
     const order = await AppointmentOrder.findById(appointmentService.orderId)
       .select('ownerId')
@@ -233,16 +326,68 @@ const getSubtaskRequestById = async (currentUser, subtaskId) => {
 };
 
 /**
- * 5. Nhân sự nhận thực hiện Sub-task: Pending -> InProgress (UC-34)
+ * 5. Nhận việc nguyên tử từ hàng đợi phòng (POST /api/subtask-requests/:id/claim)
+ * - Kiểm tra nhân sự Active và đúng vai trò allowedRole của phòng.
+ * - Dùng findOneAndUpdate({ _id, status: 'Pending', assignedStaffId: null }) chống tranh chấp đồng thời (race condition).
  */
-const startSubtaskRequest = async (staffId, subtaskId) => {
+const claimSubtaskRequest = async (currentUser, subtaskId) => {
+  const staff = await User.findById(currentUser.id).select('role status').lean();
+  if (!staff || staff.status !== 'Active') {
+    throw httpError(403, 'Tài khoản nhân sự hiện không ở trạng thái hoạt động (Active)');
+  }
+
+  const subtask = await SubtaskRequest.findById(subtaskId)
+    .select('roomId status assignedStaffId')
+    .populate('roomId', 'name roomType allowedRole status')
+    .lean();
+
+  if (!subtask) {
+    throw httpError(404, 'Không tìm thấy yêu cầu cận lâm sàng / dịch vụ phụ');
+  }
+
+  if (subtask.roomId && subtask.roomId.allowedRole !== staff.role) {
+    throw httpError(
+      403,
+      `Chỉ nhân sự có vai trò ${subtask.roomId.allowedRole} mới được nhận công việc trong phòng "${subtask.roomId.name}"`
+    );
+  }
+
+  const claimed = await SubtaskRequest.findOneAndUpdate(
+    { _id: subtaskId, status: 'Pending', assignedStaffId: null },
+    {
+      $set: {
+        assignedStaffId: staff._id,
+        claimedAt: new Date(),
+        status: 'InProgress',
+      },
+    },
+    { returnDocument: 'after' }
+  );
+
+  if (!claimed) {
+    throw httpError(409, 'Công việc này đã được nhân viên khác nhận hoặc không còn ở trạng thái chờ');
+  }
+
+  return findPopulatedSubtaskById(subtaskId);
+};
+
+/**
+ * 5b. Bắt đầu thực hiện Sub-task (PATCH /api/subtask-requests/:id/start):
+ * - Nếu chưa có ai nhận (Pending, assignedStaffId: null) -> thực hiện Claim nguyên tử luôn.
+ * - Nếu đã gán cho đúng staffId và đang Pending -> chuyển sang InProgress.
+ */
+const startSubtaskRequest = async (currentUser, subtaskId) => {
   const subtask = await SubtaskRequest.findById(subtaskId).select('assignedStaffId status').lean();
   if (!subtask) {
     throw httpError(404, 'Không tìm thấy yêu cầu cận lâm sàng / dịch vụ phụ');
   }
 
-  if (String(subtask.assignedStaffId) !== String(staffId)) {
-    throw httpError(403, 'Bạn không phải là nhân sự được phân công thực hiện yêu cầu này');
+  if (!subtask.assignedStaffId && subtask.status === 'Pending') {
+    return claimSubtaskRequest(currentUser, subtaskId);
+  }
+
+  if (String(subtask.assignedStaffId) !== String(currentUser.id)) {
+    throw httpError(403, 'Bạn không phải là nhân sự đang phụ trách yêu cầu này');
   }
 
   if (subtask.status !== 'Pending') {
@@ -252,9 +397,8 @@ const startSubtaskRequest = async (staffId, subtaskId) => {
     );
   }
 
-  // Cập nhật nguyên tử để tránh race condition khi nhiều request bấm bắt đầu cùng lúc
   const updated = await SubtaskRequest.findOneAndUpdate(
-    { _id: subtaskId, assignedStaffId: staffId, status: 'Pending' },
+    { _id: subtaskId, assignedStaffId: currentUser.id, status: 'Pending' },
     { $set: { status: 'InProgress' } },
     { returnDocument: 'after' }
   );
@@ -267,7 +411,7 @@ const startSubtaskRequest = async (staffId, subtaskId) => {
 };
 
 /**
- * 6. Nhân sự trả kết quả (chữ và/hoặc ảnh Cloudinary) & hoàn tất Sub-task -> Completed (UC-34)
+ * 6. Nhân sự đã Claim trả kết quả (chữ và/hoặc ảnh Cloudinary) & hoàn tất Sub-task -> Completed (UC-34)
  * Khi tất cả Sub-task của ca khám đã Completed, bác sĩ chính mới được hoàn tất ca khám chính (MSG26).
  */
 const completeSubtaskRequest = async (staffId, subtaskId, { resultText, resultImageFile }) => {
@@ -276,15 +420,19 @@ const completeSubtaskRequest = async (staffId, subtaskId, { resultText, resultIm
     throw httpError(404, 'Không tìm thấy yêu cầu cận lâm sàng / dịch vụ phụ');
   }
 
+  if (!subtask.assignedStaffId) {
+    throw httpError(409, 'Vui lòng nhận việc (Claim) từ hàng đợi phòng trước khi nộp kết quả');
+  }
+
   if (String(subtask.assignedStaffId) !== String(staffId)) {
-    throw httpError(403, 'Bạn không phải là nhân sự được phân công thực hiện yêu cầu này');
+    throw httpError(403, 'Chỉ nhân sự đã nhận công việc này mới có quyền nộp kết quả');
   }
 
   if (subtask.status === 'Completed') {
     throw httpError(409, 'Yêu cầu cận lâm sàng / dịch vụ phụ này đã được hoàn tất trước đó');
   }
 
-  if (!['Pending', 'InProgress'].includes(subtask.status)) {
+  if (subtask.status !== 'InProgress') {
     throw httpError(409, `Không thể hoàn tất yêu cầu đang ở trạng thái "${subtask.status}"`);
   }
 
@@ -312,7 +460,7 @@ const completeSubtaskRequest = async (staffId, subtaskId, { resultText, resultIm
   let updated;
   try {
     updated = await SubtaskRequest.findOneAndUpdate(
-      { _id: subtaskId, assignedStaffId: staffId, status: { $in: ['Pending', 'InProgress'] } },
+      { _id: subtaskId, assignedStaffId: staffId, status: 'InProgress' },
       { $set: updateFields },
       { returnDocument: 'after' }
     );
@@ -330,10 +478,10 @@ const completeSubtaskRequest = async (staffId, subtaskId, { resultText, resultIm
 };
 
 /**
- * 7. Bác sĩ đã tạo hủy yêu cầu Sub-task khi còn Pending (tránh kẹt chốt chặn MSG26 nếu lỡ chỉ định nhầm)
+ * 7. Bác sĩ đã tạo hủy yêu cầu Sub-task khi còn Pending và chưa có ai nhận (tránh kẹt chốt chặn MSG26)
  */
 const deletePendingSubtaskRequest = async (requesterId, subtaskId) => {
-  const subtask = await SubtaskRequest.findById(subtaskId).select('requestedById status').lean();
+  const subtask = await SubtaskRequest.findById(subtaskId).select('requestedById status assignedStaffId').lean();
   if (!subtask) {
     throw httpError(404, 'Không tìm thấy yêu cầu cận lâm sàng / dịch vụ phụ');
   }
@@ -363,12 +511,14 @@ const deletePendingSubtaskRequest = async (requesterId, subtaskId) => {
 };
 
 module.exports = {
+  generateSubtaskCode,
   createSubtaskRequest,
+  listRoomSubtasks,
   getMySubtaskQueue,
   getSubtasksByAppointmentServiceId,
   getSubtaskRequestById,
+  claimSubtaskRequest,
   startSubtaskRequest,
   completeSubtaskRequest,
   deletePendingSubtaskRequest,
 };
-

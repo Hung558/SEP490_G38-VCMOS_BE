@@ -1,11 +1,13 @@
 const { isValidObjectId } = require('mongoose');
 
 const SUBTASK_STATUSES = ['Pending', 'InProgress', 'Completed'];
+const SUBTASK_QUEUE_SCOPES = ['room', 'myAssigned', 'all'];
 const MAX_TASK_TYPE_LENGTH = 200;
 const MAX_INSTRUCTIONS_LENGTH = 2000;
 const MAX_RESULT_TEXT_LENGTH = 3000;
+const MAX_SEARCH_LENGTH = 100;
 
-const CREATE_ALLOWED_FIELDS = ['appointmentServiceId', 'serviceId', 'assignedStaffId', 'taskType', 'instructions'];
+const CREATE_ALLOWED_FIELDS = ['appointmentServiceId', 'serviceId', 'roomId', 'taskType', 'instructions'];
 const COMPLETE_ALLOWED_FIELDS = ['resultText'];
 
 const isBlank = (value) =>
@@ -34,6 +36,7 @@ const validateObjectIdParam = (id, fieldLabel = 'ID') => {
 
 /**
  * Kiểm tra dữ liệu khi Bác sĩ chính tạo yêu cầu cận lâm sàng / dịch vụ phụ (POST /api/subtask-requests).
+ * Đẩy vào hàng đợi chung của Phòng chuyên dụng (không chọn đích danh assignedStaffId).
  */
 const validateCreateSubtaskPayload = (body = {}) => {
   if (!isPlainObject(body)) {
@@ -46,7 +49,7 @@ const validateCreateSubtaskPayload = (body = {}) => {
 
   const errors = {};
 
-  // Chặn các trường nhạy cảm hoặc không hợp lệ (status, requestedById, completedAt...)
+  // Chặn các trường nhạy cảm hoặc không hợp lệ (status, requestedById, assignedStaffId, completedAt...)
   const unknownFields = Object.keys(body).filter((field) => !CREATE_ALLOWED_FIELDS.includes(field));
   if (unknownFields.length > 0) {
     errors.fields = `Không được truyền các trường: ${unknownFields.join(', ')}`;
@@ -68,11 +71,10 @@ const validateCreateSubtaskPayload = (body = {}) => {
   }
 
   if (
-    isBlank(body.assignedStaffId) ||
-    typeof body.assignedStaffId !== 'string' ||
-    !isValidObjectId(body.assignedStaffId.trim())
+    !isBlank(body.roomId) &&
+    (typeof body.roomId !== 'string' || !isValidObjectId(body.roomId.trim()))
   ) {
-    errors.assignedStaffId = 'Mã nhân sự được phân công (assignedStaffId) không hợp lệ';
+    errors.roomId = 'Mã phòng chuyên dụng (roomId) không hợp lệ';
   }
 
   let cleanTaskType = '';
@@ -107,7 +109,7 @@ const validateCreateSubtaskPayload = (body = {}) => {
     value: {
       appointmentServiceId: body.appointmentServiceId.trim(),
       serviceId: !isBlank(body.serviceId) ? body.serviceId.trim() : null,
-      assignedStaffId: body.assignedStaffId.trim(),
+      roomId: !isBlank(body.roomId) ? body.roomId.trim() : null,
       taskType: cleanTaskType,
       instructions: cleanInstructions,
     },
@@ -115,9 +117,9 @@ const validateCreateSubtaskPayload = (body = {}) => {
 };
 
 /**
- * Kiểm tra query lọc trạng thái hàng đợi Sub-task (GET /api/subtask-requests/my-queue?status=...).
+ * Kiểm tra query lọc hàng đợi Sub-task (room-queue / my-queue).
  */
-const validateListMySubtasksQuery = (query = {}) => {
+const validateListSubtasksQuery = (query = {}) => {
   if (!isPlainObject(query)) {
     return {
       isValid: false,
@@ -126,26 +128,49 @@ const validateListMySubtasksQuery = (query = {}) => {
     };
   }
 
-  if (isBlank(query.status)) {
-    return { isValid: true, errors: {}, value: {} };
+  const errors = {};
+  const value = {};
+
+  if (!isBlank(query.status)) {
+    if (typeof query.status !== 'string' || !SUBTASK_STATUSES.includes(query.status.trim())) {
+      errors.status = `Trạng thái phải thuộc một trong các giá trị: ${SUBTASK_STATUSES.join(', ')}`;
+    } else {
+      value.status = query.status.trim();
+    }
   }
 
-  if (typeof query.status !== 'string' || !SUBTASK_STATUSES.includes(query.status.trim())) {
-    return {
-      isValid: false,
-      errors: {
-        status: `Trạng thái phải thuộc một trong các giá trị: ${SUBTASK_STATUSES.join(', ')}`,
-      },
-      value: null,
-    };
+  if (!isBlank(query.roomId)) {
+    if (typeof query.roomId !== 'string' || !isValidObjectId(query.roomId.trim())) {
+      errors.roomId = 'Mã phòng (roomId) không hợp lệ';
+    } else {
+      value.roomId = query.roomId.trim();
+    }
+  }
+
+  if (!isBlank(query.scope)) {
+    if (typeof query.scope !== 'string' || !SUBTASK_QUEUE_SCOPES.includes(query.scope.trim())) {
+      errors.scope = `Phạm vi xem (scope) phải thuộc một trong: ${SUBTASK_QUEUE_SCOPES.join(', ')}`;
+    } else {
+      value.scope = query.scope.trim();
+    }
+  }
+
+  if (!isBlank(query.search)) {
+    if (typeof query.search !== 'string' || query.search.trim().length > MAX_SEARCH_LENGTH) {
+      errors.search = `Từ khóa tìm kiếm tối đa ${MAX_SEARCH_LENGTH} ký tự`;
+    } else {
+      value.search = query.search.trim();
+    }
   }
 
   return {
-    isValid: true,
-    errors: {},
-    value: { status: query.status.trim() },
+    isValid: Object.keys(errors).length === 0,
+    errors,
+    value: Object.keys(errors).length === 0 ? value : null,
   };
 };
+
+const validateListMySubtasksQuery = validateListSubtasksQuery;
 
 /**
  * Kiểm tra dữ liệu khi nhân sự trả kết quả & hoàn tất Sub-task (PATCH /api/subtask-requests/:id/complete).
@@ -208,9 +233,10 @@ const validateCompleteSubtaskPayload = (body, file) => {
 
 module.exports = {
   SUBTASK_STATUSES,
+  SUBTASK_QUEUE_SCOPES,
   validateObjectIdParam,
   validateCreateSubtaskPayload,
+  validateListSubtasksQuery,
   validateListMySubtasksQuery,
   validateCompleteSubtaskPayload,
 };
-

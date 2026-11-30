@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const SIZES = ['S', 'M', 'L', 'XL'];
 const ZONES = ['Holding', 'InpatientWard'];
 const STATUSES = ['Available', 'Occupied'];
-const SORT_FIELDS = ['label', 'size', 'zone', 'status', 'createdAt', 'updatedAt'];
+const SORT_FIELDS = ['label', 'size', 'zone', 'gridRow', 'gridCol', 'status', 'createdAt', 'updatedAt'];
 const MAX_LIMIT = 100;
 
 class ValidationError extends Error {
@@ -66,13 +66,37 @@ function checkCageFields(body, { requireAll }) {
     errors.push('Kích thước chuồng là bắt buộc');
   }
 
-  // zone (Holding: khu chờ, InpatientWard: khu nội trú; mặc định DB là Holding nếu không gửi)
+  // zone (Holding: khu chờ, InpatientWard: khu nội trú)
   if (body.zone !== undefined) {
     if (!ZONES.includes(body.zone)) {
       errors.push(`Khu vực chuồng phải là một trong: ${ZONES.join(', ')}`);
     } else {
       data.zone = body.zone;
     }
+  } else if (requireAll) {
+    errors.push('Khu vực chuồng (zone) là bắt buộc');
+  }
+
+  // gridRow (hàng trên sơ đồ chuồng: số nguyên >= 1)
+  if (body.gridRow !== undefined) {
+    if (typeof body.gridRow !== 'number' || !Number.isInteger(body.gridRow) || body.gridRow < 1) {
+      errors.push('Hàng lưới (gridRow) phải là số nguyên lớn hơn hoặc bằng 1');
+    } else {
+      data.gridRow = body.gridRow;
+    }
+  } else if (requireAll) {
+    errors.push('Hàng lưới (gridRow) là bắt buộc');
+  }
+
+  // gridCol (cột trên sơ đồ chuồng: số nguyên >= 1)
+  if (body.gridCol !== undefined) {
+    if (typeof body.gridCol !== 'number' || !Number.isInteger(body.gridCol) || body.gridCol < 1) {
+      errors.push('Cột lưới (gridCol) phải là số nguyên lớn hơn hoặc bằng 1');
+    } else {
+      data.gridCol = body.gridCol;
+    }
+  } else if (requireAll) {
+    errors.push('Cột lưới (gridCol) là bắt buộc');
   }
 
   // maxWeightKg (tùy chọn: số dương > 0 hoặc null để bỏ giới hạn riêng)
@@ -122,7 +146,16 @@ function validateCageId(id) {
  * Validate the body for creating a cage (e.g. req.body).
  * Returns sanitized data ready for cage.service.createCage.
  */
-const WRITABLE_CAGE_FIELDS = ['label', 'size', 'zone', 'maxWeightKg', 'isIsolated', 'status'];
+const WRITABLE_CAGE_FIELDS = [
+  'label',
+  'size',
+  'zone',
+  'maxWeightKg',
+  'isIsolated',
+  'gridRow',
+  'gridCol',
+  'status',
+];
 
 function validateCreateCage(body) {
   if (!isPlainObject(body)) {

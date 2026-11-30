@@ -1100,8 +1100,28 @@
 
 | Job / Endpoint | Lịch chạy / Quyền | Mô tả nhanh |
 | :--- | :--- | :--- |
-| **`JOB-01`** (`src/jobs/flagOverdueAppointments.job.js`) | Tự động `23:59` hằng ngày (`Asia/Ho_Chi_Minh`) + quét bù ngày cũ khi server khởi động | Đánh dấu quá hạn `Overdue` cho các đơn `Booked` chưa `CheckedIn` (`UC-23`, `BR-08`): chuyển đơn và **chỉ dịch vụ đầu tiên** sang `Overdue` (không huỷ đơn), có retry 3 lần khi DB lỗi (`SRS 6.1`) |
-| `POST http://localhost:9999/api/appointment-orders/flag-overdue` | 🔒 Chỉ `Admin` | Kích hoạt thủ công `JOB-01` (Body tùy chọn: `{ "date": "YYYY-MM-DD", "includePastDates": true }`, mặc định ngày hôm nay giờ VN) để kiểm thử / demo ngay không cần đợi tới `23:59` |
+| **`JOB-01`** (`src/jobs/flagOverdueAppointments.job.js`) | Tự động mỗi 5 phút (`*/5 * * * *`, `Asia/Ho_Chi_Minh`) + quét bù khi server khởi động | Đánh dấu quá hạn `Overdue` cho các đơn `Booked` chưa `CheckedIn` khi quá giờ hẹn **30 phút** (`OVERDUE_GRACE_MINUTES=30`) hoặc thuộc ngày trước đó (`UC-23`, `BR-08`): chuyển đơn và **chỉ dịch vụ đầu tiên** sang `Overdue` (không huỷ đơn), có retry 3 lần khi DB lỗi (`SRS 6.1`) |
+| `POST http://localhost:9999/api/appointment-orders/flag-overdue` | 🔒 Chỉ `Admin` | Kích hoạt thủ công `JOB-01` (Body tùy chọn: `{ "date": "YYYY-MM-DD", "includePastDates": true, "graceMinutes": 30 }`) để kiểm thử / demo ngay |
+
+---
+
+## 18. 🏥 Phòng Chuyên Dụng (Shared Room Queue), Sơ Đồ Chuồng Lưới & Độ Đông Hàng Đợi Bác Sĩ
+
+*(Tài liệu chi tiết cho FE nằm trong `api/rooms/rooms-and-shared-queues.md`)*
+
+| Method | Endpoint | Quyền | Mô tả nhanh |
+| :--- | :--- | :--- | :--- |
+| `GET` | `http://localhost:9999/api/rooms?roomType=&status=&allowedRole=&search=` | 🔒 `Admin`, `Receptionist`, `Veterinarian`, `Groomer` | Danh sách phòng chuyên dụng (`Grooming` / `Paraclinical`, mặc định có sẵn `Grooming Room` & `Paraclinical Room`) |
+| `POST` | `http://localhost:9999/api/rooms` | 🔒 `Admin` | Tạo phòng chuyên dụng mới, tự sinh mã `RM-XXXXXX` (`409` nếu trùng tên) |
+| `PATCH` | `http://localhost:9999/api/rooms/:id` | 🔒 `Admin` | Cập nhật tên/loại/vai trò/trạng thái phòng (`409` nếu tắt `Inactive` khi còn việc đang chờ/đang làm) |
+| `PATCH` | `http://localhost:9999/api/rooms/:id/status` | 🔒 `Admin` | Bật/tắt `Active`/`Inactive` (`409` nếu còn `SubtaskRequest` `Pending`/`InProgress` gắn với phòng) |
+| `POST` | `http://localhost:9999/api/subtask-requests` | 🔒 `Veterinarian` | Tạo Subtask mã `SUB-XXXXXX` đẩy vào hàng đợi chung phòng chuyên dụng (`roomId` / suy từ `service.defaultRoomId`, `assignedStaffId: null`, không truyền `assignedStaffId`) |
+| `GET` | `http://localhost:9999/api/subtask-requests/room-queue?roomId=&search=&scope=` | 🔒 `Veterinarian`, `Groomer` | Xem hàng đợi chung `Pending` (FIFO) thuộc các phòng khớp vai trò; hỗ trợ tìm theo `SUB-XXXXXX` / tên thú cưng |
+| `POST` | `http://localhost:9999/api/subtask-requests/:id/claim` | 🔒 `Veterinarian`, `Groomer` | Nhận việc nguyên tử (`Pending -> InProgress`, gán `assignedStaffId` + `claimedAt`); trả `409` nếu nhân viên khác đã nhận trước |
+| `GET` | `http://localhost:9999/api/cages/layout` | 🔒 `Admin`, `Receptionist`, `Veterinarian`, `Groomer` | Sơ đồ lưới 2 khu (`holding`, `inpatient`); trong mỗi khu có `{ maxRow, maxCol, cages, normal: { maxRow, maxCol, cages }, isolated: { maxRow, maxCol, cages } }` và `activeAssignment` cho chuồng `Occupied` |
+| `POST/PATCH/DELETE` | `http://localhost:9999/api/cages` & `/:id` | 🔒 `Admin` | Quản lý sơ đồ chuồng theo `(zone, isIsolated, gridRow, gridCol)` (`409` trùng tọa độ/nhãn, `409` sửa chuồng `Occupied` hoặc xóa chuồng đã có lịch sử `BR-22`) |
+| `GET` | `http://localhost:9999/api/users/staff?role=Veterinarian&includeWorkload=true` | 🔒 Nội bộ / `PetOwner` | Kèm `workload` (`inProgressCount`, `waitingCount`, `totalActiveCount`, `estimatedWaitMinutes`, `workloadStatus`: `Free`/`InExam`/`Busy`), sắp xếp bác sĩ rảnh nhất lên đầu |
+| `GET` | `http://localhost:9999/api/users/staff/:staffId/queue` | 🔒 `Receptionist`, `Admin` | Chi tiết hàng đợi `InProgress` + `Waiting` của 1 Bác sĩ kèm `waitingMinutes` & thông tin thú cưng/dịch vụ |
 
 
 
