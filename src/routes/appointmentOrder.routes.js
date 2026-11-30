@@ -25,6 +25,9 @@ router.post('/flag-overdue', authorize('Admin'), controller.triggerFlagOverdue);
 // Receptionist routes
 router.patch('/:id/check-in', authorize('Receptionist'), controller.checkInBooking);
 
+// Receptionist đổi ngày/giờ hẹn của lịch hẹn đang Booked
+router.patch('/:id/reschedule', authorize('Receptionist'), controller.rescheduleBooking);
+
 // PetOwner / Receptionist cancel appointment order (UC-18, BR-07)
 router.patch('/:id/cancel', authorize('PetOwner', 'Receptionist'), controller.cancelBooking);
 

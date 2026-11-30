@@ -428,6 +428,69 @@ const validateCheckInAppointment = (body = {}) => {
   };
 };
 
+// Receptionist đổi lịch hẹn: thay thế toàn bộ thời gian hẹn (date, slotStart, slotEnd).
+// - date: bắt buộc, hợp lệ, không ở quá khứ
+// - slotStart / slotEnd: phải gửi cùng nhau; bỏ trống cả hai (hoặc null) = bỏ khung giờ cụ thể (slot = null)
+const validateRescheduleAppointment = (body = {}) => {
+  const errors = [];
+  const data = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const { date, slotStart, slotEnd } = data;
+
+  const dateOk = isRealDate(date);
+  if (isBlank(date)) {
+    errors.push({ field: 'date', message: 'Vui lòng chọn ngày hẹn mới' });
+  } else if (!dateOk) {
+    errors.push({ field: 'date', message: 'Ngày phải đúng định dạng YYYY-MM-DD và hợp lệ' });
+  } else if (date < todayVN()) {
+    errors.push({ field: 'date', message: 'Ngày hẹn không được ở trong quá khứ' });
+  }
+
+  const hasStart = !isBlank(slotStart);
+  const hasEnd = !isBlank(slotEnd);
+  if (hasStart !== hasEnd) {
+    errors.push({
+      field: hasStart ? 'slotEnd' : 'slotStart',
+      message: 'slotStart và slotEnd phải được gửi cùng nhau',
+    });
+  }
+
+  let cleanSlotStart = null;
+  if (hasStart) {
+    if (typeof slotStart !== 'string' || !TIME_REGEX.test(slotStart.trim())) {
+      errors.push({ field: 'slotStart', message: 'slotStart phải có định dạng HH:mm (ví dụ: 09:00)' });
+    } else {
+      cleanSlotStart = slotStart.trim();
+      if (cleanSlotStart < CLINIC_OPEN_TIME || cleanSlotStart >= CLINIC_CLOSE_TIME) {
+        errors.push({
+          field: 'slotStart',
+          message: `Giờ hẹn phải nằm trong khung giờ làm việc (${CLINIC_OPEN_TIME} - ${CLINIC_CLOSE_TIME})`,
+        });
+      } else if (dateOk && date === todayVN() && cleanSlotStart <= currentTimeVN()) {
+        errors.push({ field: 'slotStart', message: 'Giờ hẹn không được ở trong quá khứ' });
+      }
+    }
+  }
+
+  let cleanSlotEnd = null;
+  if (hasEnd) {
+    if (typeof slotEnd !== 'string' || !TIME_REGEX.test(slotEnd.trim())) {
+      errors.push({ field: 'slotEnd', message: 'slotEnd phải có định dạng HH:mm (ví dụ: 09:30)' });
+    } else {
+      cleanSlotEnd = slotEnd.trim();
+      if (cleanSlotEnd > CLINIC_CLOSE_TIME) {
+        errors.push({
+          field: 'slotEnd',
+          message: `Giờ kết thúc dự kiến vượt quá giờ đóng cửa phòng khám (${CLINIC_CLOSE_TIME})`,
+        });
+      } else if (cleanSlotStart && cleanSlotEnd <= cleanSlotStart) {
+        errors.push({ field: 'slotEnd', message: 'slotEnd phải lớn hơn slotStart' });
+      }
+    }
+  }
+
+  return { errors, value: { date, slotStart: cleanSlotStart, slotEnd: cleanSlotEnd } };
+};
+
 module.exports = {
   validateCreateOnlineAppointment,
   validateListOnlineAppointments,
@@ -435,5 +498,6 @@ module.exports = {
   validateAppointmentId,
   validateCancelAppointment,
   validateCheckInAppointment,
+  validateRescheduleAppointment,
   validateIntakePayload,
 };
