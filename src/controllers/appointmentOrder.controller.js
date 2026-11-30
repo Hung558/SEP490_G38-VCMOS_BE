@@ -86,7 +86,6 @@ const checkInBooking = async (req, res) => {
       cageId: value.cageId,
       staffId: req.user?.id,
       requiresIsolation: value.requiresIsolation,
-      intake: value.intake,
       note: value.note,
       assignedStaffId: value.assignedStaffId,
       serviceAssignments: value.serviceAssignments,

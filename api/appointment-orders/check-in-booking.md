@@ -9,7 +9,7 @@ Check in an appointment when the customer arrives at the clinic. Only appointmen
 | **Method** | `PATCH` |
 | **URL** | http://localhost:9999/api/appointment-orders/:id/check-in |
 | **Auth** | Required. Bearer token, role `Receptionist` only |
-| **Content-Type** | Not required (no request body) |
+| **Content-Type** | `application/json` when a request body is sent. Not required if there is no body. |
 
 ## Request headers
 
@@ -25,33 +25,40 @@ Check in an appointment when the customer arrives at the clinic. Only appointmen
 
 ## Request body
 
-Optional JSON body. Receptionist can optionally assign an available holding cage and specify isolation requirement directly during check-in (UC-22, BR-09, BR-11).
+Optional JSON body. Receptionist can optionally assign a holding cage, specify the isolation requirement, update the appointment note, and assign staff to services directly during check-in (UC-22, BR-09, BR-11).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `intake` | object | Conditional | Receptionist initial check-in assessment (`{ symptoms, initialCondition }`). When sent, both `symptoms` and `initialCondition` must be non-empty strings (max 500 characters each). Kept optional on omit while FE rollout flag is off. |
-| `cageId` | string | No | The `_id` of an available cage to assign. Must match pet weight according to BR-11 (S: $\le$5kg, M: 5–15kg, L: 15–30kg, XL: >30kg). |
+| `cageId` | string | No | The `_id` of an available cage to assign. Must be a valid ObjectId and must match pet weight according to BR-11 (S: $\le$5kg, M: 5–15kg, L: 15–30kg, XL: >30kg). If omitted, the cage reserved at booking time (`reservedCageId`), if any, is used. |
 | `requiresIsolation` | boolean | No | Set to `true` if pet is suspected of contagious diseases (requires an `isIsolated = true` cage). Defaults to `false`. |
+| `note` | string | No | Replaces the appointment `note`. Trimmed, max 500 characters. |
+| `assignedStaffId` | string | No | The `_id` of one staff member (doctor / groomer) to assign to the appointment's services. Cannot be combined with `serviceAssignments`. |
+| `serviceAssignments` | array | No | Per-service staff assignment. Non-empty array of `{ appointmentServiceId, assignedStaffId }`, both valid ObjectIds. Each `appointmentServiceId` may appear only once. `services` is accepted as an alias of this field. Cannot be combined with `assignedStaffId`. |
 
-**Example 1: Check-in with initial assessment (`intake`)**
+> **Removed:** the `intake` field (`{ symptoms, initialCondition }`) is no longer supported. If it is sent, it is ignored: it is not validated and not stored. Appointments no longer return an `intake` object.
+
+**Example 1: Check-in with no body**
+
+No body is required. The appointment is checked in without changing the cage or note.
+
+**Example 2: Check-in with cage assignment and note**
 ```json
 {
-  "intake": {
-    "symptoms": "Bé bỏ ăn 1 ngày, ho nhẹ vào buổi sáng",
-    "initialCondition": "Tỉnh táo, hơi mệt, không sốt"
-  }
+  "cageId": "6ad96d4a9664da6b2c0d8d70",
+  "requiresIsolation": true,
+  "note": "Nôn 2 lần, tiêu chảy nhẹ, cần theo dõi cách ly"
 }
 ```
 
-**Example 2: Check-in with initial assessment and cage assignment**
+**Example 3: Check-in with per-service staff assignment**
 ```json
 {
-  "intake": {
-    "symptoms": "Nôn 2 lần, tiêu chảy nhẹ",
-    "initialCondition": "Mệt nhẹ, cần theo dõi cách ly"
-  },
-  "cageId": "6ad96d4a9664da6b2c0d8d70",
-  "requiresIsolation": true
+  "serviceAssignments": [
+    {
+      "appointmentServiceId": "6ad96d4a9664da6b2c0d8d80",
+      "assignedStaffId": "6ad96d4a9664da6b2c0d8d60"
+    }
+  ]
 }
 ```
 
@@ -75,12 +82,6 @@ Content-Type: application/json
     "ownerId": "6ad96d4a9664da6b2c0d8d61",
     "date": "2026-11-05",
     "note": "Khám tổng quát",
-    "intake": {
-      "symptoms": "Bé bỏ ăn 1 ngày, ho nhẹ vào buổi sáng",
-      "initialCondition": "Tỉnh táo, hơi mệt, không sốt",
-      "recordedBy": "6ad96d4a9664da6b2c0d8d60",
-      "recordedAt": "2026-11-05T02:30:00.000Z"
-    },
     "isOnline": true,
     "derivedStatus": "CheckedIn",
     "checkedInAt": "2026-11-05T02:30:00.000Z",
@@ -93,7 +94,18 @@ Content-Type: application/json
 
 ### 400 Bad Request: validation failed
 
-Returned when `id` or `cageId` is not a valid MongoDB ObjectId, or when the selected cage size does not accommodate pet weight / isolation requirement according to BR-11.
+Returned when the request body or `id` fails validation (for example `id`, `cageId` or `assignedStaffId` is not a valid MongoDB ObjectId, `requiresIsolation` is not a boolean, `note` is longer than 500 characters, or both `assignedStaffId` and `serviceAssignments` are sent).
+
+```json
+{
+  "message": "Dữ liệu không hợp lệ",
+  "errors": [
+    { "field": "cageId", "message": "cageId không hợp lệ" }
+  ]
+}
+```
+
+Also returned when the selected cage size does not accommodate pet weight / isolation requirement according to BR-11.
 
 ```json
 {
@@ -159,3 +171,4 @@ Returned when the appointment is already `CheckedIn` or is in any other status (
 
 - The status check and the update happen in one atomic operation, so if two requests check in the same appointment at the same time, only one succeeds and the other receives `409`.
 - The endpoint is not scoped to an owner. Any Receptionist can check in any appointment.
+- `intake` was removed from the `AppointmentOrder` model. Existing documents may still hold legacy `intake` data in the database, but it is no longer part of the schema.

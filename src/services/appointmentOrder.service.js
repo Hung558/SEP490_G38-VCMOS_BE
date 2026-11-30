@@ -692,7 +692,7 @@ const checkInAppointment = async (id, options = {}) => {
   let preOrder = null;
   if (mustPreloadOrder) {
     preOrder = await AppointmentOrder.findById(id)
-      .select('derivedStatus petId intake note reservedCageId date slotStart')
+      .select('derivedStatus petId note reservedCageId date slotStart')
       .lean();
     if (!preOrder) {
       throw createError(404, 'Không tìm thấy lịch hẹn');
@@ -703,7 +703,7 @@ const checkInAppointment = async (id, options = {}) => {
   } else if (options && options.staffId && typeof AppointmentOrder.findById === 'function') {
     const preQuery = AppointmentOrder.findById(id);
     if (preQuery && typeof preQuery.select === 'function') {
-      preOrder = await preQuery.select('derivedStatus petId intake note reservedCageId date slotStart').lean();
+      preOrder = await preQuery.select('derivedStatus petId note reservedCageId date slotStart').lean();
       if (!preOrder) {
         throw createError(404, 'Không tìm thấy lịch hẹn');
       }
@@ -723,7 +723,6 @@ const checkInAppointment = async (id, options = {}) => {
   const shouldRollbackOnFailure = Boolean(shouldAssignCage || hasExplicitAssignments);
 
   let precheckedPetWeight;
-  const previousIntake = preOrder ? preOrder.intake || null : null;
   const previousNote = preOrder ? preOrder.note : undefined;
   const previousReservedCageId = preOrder ? preOrder.reservedCageId || null : null;
 
@@ -748,15 +747,6 @@ const checkInAppointment = async (id, options = {}) => {
   const checkedInAt = new Date();
   const updateFields = { derivedStatus: 'CheckedIn', checkedInAt };
 
-  // Chỉ ghi nhận phiếu kê khai ban đầu khi lễ tân truyền intake (tương thích ngược với các luồng cũ)
-  if (options && options.intake) {
-    updateFields.intake = {
-      symptoms: options.intake.symptoms,
-      initialCondition: options.intake.initialCondition,
-      recordedBy: options.staffId || null,
-      recordedAt: checkedInAt,
-    };
-  }
   if (options && options.note !== undefined) {
     updateFields.note = options.note;
   }
@@ -797,9 +787,6 @@ const checkInAppointment = async (id, options = {}) => {
         derivedStatus: 'Booked',
         checkedInAt: null,
       };
-      if (options && options.intake) {
-        rollbackOrder.intake = previousIntake;
-      }
       if (options && options.note !== undefined) {
         rollbackOrder.note = previousNote;
       }
