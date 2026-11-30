@@ -154,6 +154,29 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
       .send({ name: 'Phòng Sai Nhân Sự', staffIds: [String(recepUser._id)] });
     expect(badStaffRoom.status).toBe(400);
 
+    // Chặn gán Groomer vào phòng có dịch vụ của Bác sĩ (dù KHÔNG truyền allowedRole) -> 400
+    const mismatchRoleRoom = await request(app)
+      .post('/api/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Phòng Lệch Vai Trò',
+        serviceIds: [String(examService._id)],
+        staffIds: [String(groomer1._id)],
+      });
+    expect(mismatchRoleRoom.status).toBe(400);
+
+    // Tạo phòng Spa mở rộng KHÔNG truyền allowedRole, chỉ truyền dịch vụ Grooming + Groomer -> tự suy allowedRole='Groomer'
+    const autoGroomRoom = await request(app)
+      .post('/api/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Phòng Spa VIP 2',
+        serviceIds: [String(groomingService._id)],
+        staffIds: [String(groomer1._id)],
+      });
+    expect(autoGroomRoom.status).toBe(201);
+    expect(autoGroomRoom.body.data.allowedRole).toBe('Groomer');
+
     // Admin tạo dịch vụ Paraclinical kèm defaultRoomId hợp lệ -> 201
     const svcRes = await request(app)
       .post('/api/services')

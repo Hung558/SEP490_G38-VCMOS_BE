@@ -85,9 +85,14 @@ const canStaffAccessRoom = (room, staff) => {
 };
 
 /**
- * Kiểm tra hợp lệ danh sách nhân sự (staffIds) và dịch vụ (serviceIds) khi Admin tạo/sửa phòng.
+ * Kiểm tra hợp lệ danh sách nhân sự (staffIds) và dịch vụ (serviceIds) khi Admin tạo/sửa phòng,
+ * đồng thời đảm bảo nhân sự và dịch vụ trong cùng 1 phòng luôn đồng nhất vai trò (Veterinarian hoặc Groomer).
+ * Trả về vai trò hiệu lực (resolvedAllowedRole) để tự suy ra khi Admin không truyền allowedRole.
  */
 const validateRoomReferences = async ({ staffIds, serviceIds, allowedRole }) => {
+  const loadedStaff = [];
+  const loadedServices = [];
+
   if (Array.isArray(staffIds) && staffIds.length > 0) {
     const foundStaff = await User.find({ _id: { $in: staffIds } })
       .select('_id fullName role status')
@@ -108,12 +113,7 @@ const validateRoomReferences = async ({ staffIds, serviceIds, allowedRole }) => 
       if (user.status !== 'Active') {
         throw httpError(400, `Nhân sự "${user.fullName}" hiện không ở trạng thái hoạt động (Active)`);
       }
-      if (allowedRole && user.role !== allowedRole) {
-        throw httpError(
-          400,
-          `Nhân sự "${user.fullName}" (${user.role}) không khớp với vai trò phòng (${allowedRole})`
-        );
-      }
+      loadedStaff.push(user);
     }
   }
 
@@ -131,15 +131,59 @@ const validateRoomReferences = async ({ staffIds, serviceIds, allowedRole }) => 
       if (svc.status !== 'Active') {
         throw httpError(400, `Dịch vụ "${svc.name}" hiện không ở trạng thái hoạt động (Active)`);
       }
+      loadedServices.push(svc);
+    }
+  }
+
+  // Xác định vai trò mục tiêu của phòng: ưu tiên allowedRole truyền lên -> suy từ dịch vụ -> suy từ nhân sự
+  let targetRole = allowedRole || null;
+
+  const serviceRoles = [
+    ...new Set(loadedServices.map((svc) => resolveRequiredRoleForService(svc)).filter(Boolean)),
+  ];
+  if (serviceRoles.length > 1) {
+    throw httpError(
+      400,
+      'Không thể gán chung dịch vụ của Bác sĩ (Veterinarian) và dịch vụ Spa (Groomer) vào cùng một phòng'
+    );
+  }
+  if (!targetRole && serviceRoles.length === 1) {
+    targetRole = serviceRoles[0];
+  }
+
+  const staffRoles = [...new Set(loadedStaff.map((u) => u.role))];
+  if (staffRoles.length > 1) {
+    throw httpError(
+      400,
+      'Không thể gán chung Bác sĩ (Veterinarian) và Groomer vào cùng một phòng'
+    );
+  }
+  if (!targetRole && staffRoles.length === 1) {
+    targetRole = staffRoles[0];
+  }
+
+  // Kiểm tra chéo: mọi dịch vụ và nhân sự trong phòng phải khớp tuyệt đối với targetRole
+  if (targetRole) {
+    for (const svc of loadedServices) {
       const expectedRole = resolveRequiredRoleForService(svc);
-      if (allowedRole && expectedRole && expectedRole !== allowedRole) {
+      if (expectedRole && expectedRole !== targetRole) {
         throw httpError(
           400,
-          `Dịch vụ "${svc.name}" yêu cầu vai trò ${expectedRole}, không khớp với vai trò phòng (${allowedRole})`
+          `Dịch vụ "${svc.name}" yêu cầu vai trò ${expectedRole}, không khớp với vai trò phòng (${targetRole})`
+        );
+      }
+    }
+    for (const user of loadedStaff) {
+      if (user.role !== targetRole) {
+        throw httpError(
+          400,
+          `Nhân sự "${user.fullName}" (${user.role}) không khớp với loại dịch vụ / vai trò của phòng (${targetRole})`
         );
       }
     }
   }
+
+  return targetRole;
 };
 
 const findPopulatedRoomById = (roomId) =>
@@ -329,11 +373,11 @@ const createRoom = async ({
     throw httpError(409, `Tên phòng "${trimmedName}" đã tồn tại`);
   }
 
-  await validateRoomReferences({ staffIds, serviceIds, allowedRole });
+  const resolvedAllowedRole = await validateRoomReferences({ staffIds, serviceIds, allowedRole });
 
   return createRoomWithGeneratedCode({
     name: trimmedName,
-    allowedRole,
+    allowedRole: resolvedAllowedRole,
     staffIds,
     serviceIds,
     status,
@@ -370,20 +414,21 @@ const updateRoom = async (roomId, payload) => {
   const effectiveServiceIds =
     payload.serviceIds !== undefined ? payload.serviceIds : (existing.serviceIds || []).map(String);
 
+  let resolvedAllowedRole = effectiveAllowedRole;
   if (
     payload.allowedRole !== undefined ||
     payload.staffIds !== undefined ||
     payload.serviceIds !== undefined
   ) {
-    await validateRoomReferences({
+    resolvedAllowedRole = await validateRoomReferences({
       staffIds: effectiveStaffIds,
       serviceIds: effectiveServiceIds,
       allowedRole: effectiveAllowedRole,
     });
   }
 
-  if (payload.allowedRole !== undefined) {
-    fieldsToSet.allowedRole = payload.allowedRole;
+  if (payload.allowedRole !== undefined || resolvedAllowedRole !== existing.allowedRole) {
+    fieldsToSet.allowedRole = resolvedAllowedRole;
   }
   if (payload.staffIds !== undefined) {
     fieldsToSet.staffIds = payload.staffIds;
