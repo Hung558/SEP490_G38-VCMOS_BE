@@ -20,6 +20,19 @@ const CANCELLATION_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 giờ trước giờ h�
 const CLINICAL_STAFF_ROLES = ['Veterinarian', 'Groomer'];
 const BLOCKED_SERVICE_STATUSES = ['InProgress', 'Done', 'Cancelled', 'Overdue'];
 const CAGE_PUBLIC_FIELDS = 'label size maxWeightKg zone isIsolated status';
+const DEFAULT_SERVICE_DURATION = 30; // Thời lượng mặc định (phút) nếu dịch vụ chưa cấu hình defaultDuration
+const MAX_DAY_MINUTES = 23 * 60 + 59; // Giới hạn định dạng HH:mm trong ngày (23:59)
+
+const parseTimeToMinutes = (timeStr) => {
+  const [hours, minutes] = timeStr.split(':').map(Number);
+  return hours * 60 + minutes;
+};
+
+const formatMinutesToTime = (totalMinutes) => {
+  const hours = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const minutes = String(totalMinutes % 60).padStart(2, '0');
+  return `${hours}:${minutes}`;
+};
 
 const todayVN = () =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
@@ -359,11 +372,11 @@ const createOnlineAppointment = async (ownerId, { petId, date, note, slotStart, 
     throw createError(400, 'Không thể đặt lịch cho thú cưng đã bị xóa khỏi hồ sơ');
   }
 
-  // 2. Chống đặt trùng cho cùng thú cưng trong cùng ngày nếu vẫn còn đơn đang hoạt động (cho phép đặt tiếp nếu đơn cũ đã Cancelled hoặc Done)
+  // 2. Chống đặt trùng cho cùng thú cưng trong cùng ngày nếu vẫn còn đơn đang hoạt động (cho phép đặt tiếp nếu đơn cũ đã Cancelled, Done hoặc Overdue)
   const duplicated = await AppointmentOrder.exists({
     petId,
     date,
-    derivedStatus: { $nin: ['Cancelled', 'Done'] },
+    derivedStatus: { $nin: ['Cancelled', 'Done', 'Overdue'] },
   });
   if (duplicated) {
     throw createError(409, 'Thú cưng này đã có lịch hẹn trong ngày đã chọn');
@@ -1061,7 +1074,9 @@ const cancelAppointment = async (id, { userId, role, reason } = {}) => {
  * nên không thể đổi lịch nếu đơn vừa được check-in/hủy ở request khác.
  * Khi đổi sang NGÀY khác: chống trùng lịch cùng thú cưng và chọn lại chuồng giữ chỗ cho ngày mới
  * (chuồng giữ chỗ cũ chỉ có hiệu lực cho ngày hẹn cũ).
- * Đồng thời cập nhật scheduledStart/scheduledEnd của các AppointmentService còn 'Booked' theo slot mới.
+ * Khi có slotStart: tính nối tiếp scheduledStart/scheduledEnd cho từng AppointmentService còn 'Booked'
+ * theo thứ tự sequenceNo và defaultDuration của từng dịch vụ (giống lúc đặt lịch online),
+ * đồng bộ order.slotEnd bằng mốc kết thúc dịch vụ cuối (cho phép kết thúc sau 21:00 theo thỏa thuận thực tế).
  */
 const rescheduleAppointment = async (id, { date, slotStart = null, slotEnd = null } = {}) => {
   const order = await AppointmentOrder.findById(id).select('derivedStatus petId date').lean();
@@ -1074,12 +1089,48 @@ const rescheduleAppointment = async (id, { date, slotStart = null, slotEnd = nul
 
   const updateFields = { date, slotStart, slotEnd };
 
+  // Tính sẵn khung giờ nối tiếp cho từng dịch vụ Booked trước khi mở transaction ghi DB
+  const serviceTimeUpdates = [];
+  if (slotStart && typeof AppointmentService.find === 'function') {
+    const bookedServices = await AppointmentService.find({ orderId: id, status: 'Booked' })
+      .populate('serviceId', 'defaultDuration')
+      .sort({ sequenceNo: 1 })
+      .lean();
+
+    if (Array.isArray(bookedServices) && bookedServices.length > 0) {
+      let currentMinutes = parseTimeToMinutes(slotStart);
+
+      for (const svc of bookedServices) {
+        const rawDuration = svc.serviceId && typeof svc.serviceId === 'object'
+          ? svc.serviceId.defaultDuration
+          : null;
+        const duration = Number(rawDuration) > 0 ? Number(rawDuration) : DEFAULT_SERVICE_DURATION;
+        const scheduledStart = formatMinutesToTime(currentMinutes);
+        currentMinutes += duration;
+
+        if (currentMinutes > MAX_DAY_MINUTES) {
+          throw createError(400, 'Tổng thời lượng các dịch vụ vượt quá 23:59 trong ngày');
+        }
+
+        const scheduledEnd = formatMinutesToTime(currentMinutes);
+        serviceTimeUpdates.push({
+          _id: svc._id,
+          scheduledStart,
+          scheduledEnd,
+        });
+      }
+
+      // Đồng bộ slotEnd của đơn tổng bằng giờ kết thúc của dịch vụ cuối cùng để không bị lệch với dịch vụ con
+      updateFields.slotEnd = formatMinutesToTime(currentMinutes);
+    }
+  }
+
   if (order.date !== date) {
     const duplicated = await AppointmentOrder.exists({
       _id: { $ne: id },
       petId: order.petId,
       date,
-      derivedStatus: { $nin: ['Cancelled', 'Done'] },
+      derivedStatus: { $nin: ['Cancelled', 'Done', 'Overdue'] },
     });
     if (duplicated) {
       throw createError(409, 'Thú cưng này đã có lịch hẹn trong ngày đã chọn');
@@ -1093,6 +1144,7 @@ const rescheduleAppointment = async (id, { date, slotStart = null, slotEnd = nul
   // để scheduledStart/scheduledEnd không bao giờ lệch với slotStart/slotEnd của đơn.
   const updated = await runWithTransaction(async (session) => {
     const updateOpts = session ? { new: true, session } : { new: true };
+    const sessionOpt = session ? { session } : undefined;
 
     const doc = await AppointmentOrder.findOneAndUpdate(
       { _id: id, derivedStatus: 'Booked' },
@@ -1117,12 +1169,21 @@ const rescheduleAppointment = async (id, { date, slotStart = null, slotEnd = nul
     }
 
     // Đồng bộ giờ dự kiến sang các dịch vụ chưa bắt đầu của đơn (dịch vụ Cancelled/Done... giữ nguyên lịch sử).
-    // slotStart/slotEnd = null sẽ xóa luôn scheduledStart/scheduledEnd.
-    await AppointmentService.updateMany(
-      { orderId: id, status: 'Booked' },
-      { $set: { scheduledStart: slotStart, scheduledEnd: slotEnd } },
-      session ? { session } : undefined
-    );
+    if (!slotStart) {
+      await AppointmentService.updateMany(
+        { orderId: id, status: 'Booked' },
+        { $set: { scheduledStart: null, scheduledEnd: null } },
+        sessionOpt
+      );
+    } else if (serviceTimeUpdates.length > 0) {
+      for (const item of serviceTimeUpdates) {
+        await AppointmentService.findOneAndUpdate(
+          { _id: item._id, status: 'Booked' },
+          { $set: { scheduledStart: item.scheduledStart, scheduledEnd: item.scheduledEnd } },
+          sessionOpt
+        );
+      }
+    }
 
     return doc;
   });

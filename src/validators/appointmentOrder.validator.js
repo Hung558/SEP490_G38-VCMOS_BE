@@ -368,7 +368,8 @@ const validateCheckInAppointment = (body = {}) => {
 
 // Receptionist đổi lịch hẹn: thay thế toàn bộ thời gian hẹn (date, slotStart, slotEnd).
 // - date: bắt buộc, hợp lệ, không ở quá khứ
-// - slotStart / slotEnd: phải gửi cùng nhau; bỏ trống cả hai (hoặc null) = bỏ khung giờ cụ thể (slot = null)
+// - slotStart: tùy chọn (HH:mm trong giờ mở cửa); bỏ trống = bỏ khung giờ cụ thể (slot = null)
+// - slotEnd: tùy chọn (không thể gửi riêng nếu thiếu slotStart); nếu đơn có dịch vụ Booked, BE tự tính nối tiếp theo thời lượng dịch vụ và cho phép kết thúc sau 21:00
 const validateRescheduleAppointment = (body = {}) => {
   const errors = [];
   const data = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -385,10 +386,10 @@ const validateRescheduleAppointment = (body = {}) => {
 
   const hasStart = !isBlank(slotStart);
   const hasEnd = !isBlank(slotEnd);
-  if (hasStart !== hasEnd) {
+  if (!hasStart && hasEnd) {
     errors.push({
-      field: hasStart ? 'slotEnd' : 'slotStart',
-      message: 'slotStart và slotEnd phải được gửi cùng nhau',
+      field: 'slotStart',
+      message: 'Vui lòng nhập slotStart khi có slotEnd',
     });
   }
 
@@ -415,12 +416,7 @@ const validateRescheduleAppointment = (body = {}) => {
       errors.push({ field: 'slotEnd', message: 'slotEnd phải có định dạng HH:mm (ví dụ: 09:30)' });
     } else {
       cleanSlotEnd = slotEnd.trim();
-      if (cleanSlotEnd > CLINIC_CLOSE_TIME) {
-        errors.push({
-          field: 'slotEnd',
-          message: `Giờ kết thúc dự kiến vượt quá giờ đóng cửa phòng khám (${CLINIC_CLOSE_TIME})`,
-        });
-      } else if (cleanSlotStart && cleanSlotEnd <= cleanSlotStart) {
+      if (cleanSlotStart && cleanSlotEnd <= cleanSlotStart) {
         errors.push({ field: 'slotEnd', message: 'slotEnd phải lớn hơn slotStart' });
       }
     }

@@ -819,5 +819,135 @@ describe('Nhóm 1: Vá các lỗi logic đặt lịch, check-in, phân công, b�
         .send({ reason: 'Dọn dẹp test' });
     });
   });
+
+  describe('Đổi lịch hẹn (reschedule) nhiều dịch vụ nối tiếp - E5', () => {
+    let secondService;
+
+    beforeAll(async () => {
+      secondService = await Service.create({
+        code: 'SRV-SPA045',
+        name: 'Tắm Spa Chuyên Sâu',
+        category: 'Grooming',
+        requiredRole: 'Groomer',
+        basePrice: 250000,
+        defaultDuration: 45,
+        status: 'Active',
+      });
+    });
+
+    test('Đổi lịch đơn 2 dịch vụ (30p + 45p) chia giờ nối tiếp và tự đồng bộ order.slotEnd (chỉ cần gửi slotStart hoặc gửi kèm slotEnd)', async () => {
+      const bookDate = formatDateOffsetVN(14);
+      const newDate = formatDateOffsetVN(15);
+
+      const bookRes = await request(app)
+        .post('/api/appointment-services/online-booking')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          petId: petDoc._id,
+          date: bookDate,
+          slotStart: '09:00',
+          services: [
+            { serviceId: medicalService._id },
+            { serviceId: secondService._id },
+          ],
+        });
+      expect(bookRes.status).toBe(201);
+      const orderId = bookRes.body.data.appointment._id;
+
+      // 1. Lễ tân đổi lịch chỉ gửi { date, slotStart } (không cần slotEnd)
+      const res1 = await request(app)
+        .patch(`/api/appointment-orders/${orderId}/reschedule`)
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({
+          date: newDate,
+          slotStart: '14:00',
+        });
+
+      expect(res1.status).toBe(200);
+      expect(res1.body.data.date).toBe(newDate);
+      expect(res1.body.data.slotStart).toBe('14:00');
+      expect(res1.body.data.slotEnd).toBe('15:15');
+      expect(res1.body.data.services).toHaveLength(2);
+      expect(res1.body.data.services[0].scheduledStart).toBe('14:00');
+      expect(res1.body.data.services[0].scheduledEnd).toBe('14:30');
+      expect(res1.body.data.services[1].scheduledStart).toBe('14:30');
+      expect(res1.body.data.services[1].scheduledEnd).toBe('15:15');
+
+      // 2. Cho phép đổi lịch kể cả khi dịch vụ cuối kết thúc sau 21:00 (20:30 + 30p + 45p = 21:45)
+      const resOvertime = await request(app)
+        .patch(`/api/appointment-orders/${orderId}/reschedule`)
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({
+          date: newDate,
+          slotStart: '20:30',
+          slotEnd: '21:45',
+        });
+
+      expect(resOvertime.status).toBe(200);
+      expect(resOvertime.body.data.slotStart).toBe('20:30');
+      expect(resOvertime.body.data.slotEnd).toBe('21:45');
+      expect(resOvertime.body.data.services[0].scheduledStart).toBe('20:30');
+      expect(resOvertime.body.data.services[0].scheduledEnd).toBe('21:00');
+      expect(resOvertime.body.data.services[1].scheduledStart).toBe('21:00');
+      expect(resOvertime.body.data.services[1].scheduledEnd).toBe('21:45');
+
+      // 3. Bỏ khung giờ (chỉ gửi date) -> xóa slotStart/slotEnd trên đơn và toàn bộ dịch vụ Booked
+      const resClear = await request(app)
+        .patch(`/api/appointment-orders/${orderId}/reschedule`)
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({ date: newDate });
+
+      expect(resClear.status).toBe(200);
+      expect(resClear.body.data.slotStart).toBeNull();
+      expect(resClear.body.data.slotEnd).toBeNull();
+      expect(resClear.body.data.services[0].scheduledStart).toBeNull();
+      expect(resClear.body.data.services[0].scheduledEnd).toBeNull();
+      expect(resClear.body.data.services[1].scheduledStart).toBeNull();
+      expect(resClear.body.data.services[1].scheduledEnd).toBeNull();
+    });
+
+    test('Đổi lịch không sửa giờ của dịch vụ đã Cancelled và chỉ chia nối tiếp các dịch vụ còn Booked', async () => {
+      const targetDate = formatDateOffsetVN(16);
+
+      const bookRes = await request(app)
+        .post('/api/appointment-services/online-booking')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          petId: petDoc._id,
+          date: targetDate,
+          slotStart: '10:00',
+          services: [
+            { serviceId: medicalService._id },
+            { serviceId: secondService._id },
+          ],
+        });
+      expect(bookRes.status).toBe(201);
+      const orderId = bookRes.body.data.appointment._id;
+      const firstSvcId = bookRes.body.data.services[0]._id;
+
+      // Hủy dịch vụ đầu tiên (10:00-10:30)
+      await AppointmentService.findByIdAndUpdate(firstSvcId, { status: 'Cancelled' });
+
+      const res = await request(app)
+        .patch(`/api/appointment-orders/${orderId}/reschedule`)
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({
+          date: targetDate,
+          slotStart: '15:00',
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.slotStart).toBe('15:00');
+      expect(res.body.data.slotEnd).toBe('15:45');
+      // Dịch vụ 1 (Cancelled) giữ nguyên giờ lịch sử 10:00-10:30
+      expect(res.body.data.services[0].status).toBe('Cancelled');
+      expect(res.body.data.services[0].scheduledStart).toBe('10:00');
+      expect(res.body.data.services[0].scheduledEnd).toBe('10:30');
+      // Dịch vụ 2 (Booked, 45p) nhận khung giờ mới 15:00-15:45
+      expect(res.body.data.services[1].status).toBe('Booked');
+      expect(res.body.data.services[1].scheduledStart).toBe('15:00');
+      expect(res.body.data.services[1].scheduledEnd).toBe('15:45');
+    });
+  });
 });
 
