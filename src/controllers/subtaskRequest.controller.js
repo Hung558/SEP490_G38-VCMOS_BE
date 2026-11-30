@@ -2,7 +2,7 @@ const subtaskRequestService = require('../services/subtaskRequest.service');
 const {
   validateObjectIdParam,
   validateCreateSubtaskPayload,
-  validateListMySubtasksQuery,
+  validateListSubtasksQuery,
   validateCompleteSubtaskPayload,
 } = require('../validators/subtaskRequest.validator');
 
@@ -18,7 +18,7 @@ const handleControllerError = (res, err) => {
 
 /**
  * POST /api/subtask-requests
- * Bác sĩ chính chỉ định cận lâm sàng / dịch vụ phụ cho 1 ca khám đang thực hiện
+ * Bác sĩ chính chỉ định cận lâm sàng / dịch vụ phụ vào hàng đợi chung của Phòng chuyên dụng
  */
 const createSubtask = async (req, res) => {
   try {
@@ -41,12 +41,39 @@ const createSubtask = async (req, res) => {
 };
 
 /**
+ * GET /api/subtask-requests/room-queue
+ * Nhân sự xem hàng đợi chung của phòng chuyên dụng (Pending, assignedStaffId: null) — hỗ trợ roomId, search, scope
+ */
+const getRoomQueue = async (req, res) => {
+  try {
+    const queryCheck = validateListSubtasksQuery(req.query);
+    if (!queryCheck.isValid) {
+      return res.status(400).json({
+        message: 'Tham số lọc hàng đợi phòng không hợp lệ',
+        errors: queryCheck.errors,
+      });
+    }
+
+    const data = await subtaskRequestService.listRoomSubtasks(req.user, {
+      ...queryCheck.value,
+      scope: queryCheck.value.scope || 'room',
+    });
+    return res.status(200).json({
+      message: 'Lấy danh sách hàng đợi phòng chuyên dụng thành công',
+      data,
+    });
+  } catch (err) {
+    return handleControllerError(res, err);
+  }
+};
+
+/**
  * GET /api/subtask-requests/my-queue
- * Nhân sự được phân công xem hàng đợi cận lâm sàng / dịch vụ phụ của chính mình
+ * Nhân sự xem các Sub-task đã nhận của chính mình (mặc định scope=myAssigned, hỗ trợ scope=room|myAssigned|all)
  */
 const getMyQueue = async (req, res) => {
   try {
-    const queryCheck = validateListMySubtasksQuery(req.query);
+    const queryCheck = validateListSubtasksQuery(req.query);
     if (!queryCheck.isValid) {
       return res.status(400).json({
         message: 'Tham số lọc danh sách yêu cầu không hợp lệ',
@@ -54,9 +81,33 @@ const getMyQueue = async (req, res) => {
       });
     }
 
-    const data = await subtaskRequestService.getMySubtaskQueue(req.user.id, queryCheck.value);
+    const data = await subtaskRequestService.getMySubtaskQueue(req.user, queryCheck.value);
     return res.status(200).json({
-      message: 'Lấy danh sách yêu cầu cận lâm sàng / dịch vụ phụ được giao thành công',
+      message: 'Lấy danh sách yêu cầu cận lâm sàng / dịch vụ phụ thành công',
+      data,
+    });
+  } catch (err) {
+    return handleControllerError(res, err);
+  }
+};
+
+/**
+ * POST /api/subtask-requests/:id/claim
+ * Nhân sự nhận việc nguyên tử từ hàng đợi phòng (Pending -> InProgress, gán assignedStaffId + claimedAt)
+ */
+const claimSubtask = async (req, res) => {
+  try {
+    const idCheck = validateObjectIdParam(req.params.id, 'Mã yêu cầu cận lâm sàng');
+    if (!idCheck.isValid) {
+      return res.status(400).json({
+        message: 'Mã yêu cầu cận lâm sàng không hợp lệ',
+        errors: idCheck.errors,
+      });
+    }
+
+    const data = await subtaskRequestService.claimSubtaskRequest(req.user, idCheck.value);
+    return res.status(200).json({
+      message: 'Nhận yêu cầu cận lâm sàng / dịch vụ phụ thành công',
       data,
     });
   } catch (err) {
@@ -117,7 +168,7 @@ const getById = async (req, res) => {
 
 /**
  * PATCH /api/subtask-requests/:id/start
- * Nhân sự được giao nhận thực hiện yêu cầu (Pending -> InProgress)
+ * Nhân sự bắt đầu thực hiện yêu cầu (hỗ trợ claim luôn nếu đang Pending chưa có người nhận)
  */
 const startSubtask = async (req, res) => {
   try {
@@ -129,7 +180,7 @@ const startSubtask = async (req, res) => {
       });
     }
 
-    const data = await subtaskRequestService.startSubtaskRequest(req.user.id, idCheck.value);
+    const data = await subtaskRequestService.startSubtaskRequest(req.user, idCheck.value);
     return res.status(200).json({
       message: 'Bắt đầu thực hiện yêu cầu cận lâm sàng / dịch vụ phụ thành công',
       data,
@@ -141,7 +192,7 @@ const startSubtask = async (req, res) => {
 
 /**
  * PATCH /api/subtask-requests/:id/complete
- * Nhân sự được giao trả kết quả (resultText và/hoặc ảnh resultImage) và hoàn tất (Completed)
+ * Nhân sự đã Claim trả kết quả (resultText và/hoặc ảnh resultImage) và hoàn tất (Completed)
  */
 const completeSubtask = async (req, res) => {
   try {
@@ -200,11 +251,12 @@ const deletePendingSubtask = async (req, res) => {
 
 module.exports = {
   createSubtask,
+  getRoomQueue,
   getMyQueue,
+  claimSubtask,
   getByAppointmentServiceId,
   getById,
   startSubtask,
   completeSubtask,
   deletePendingSubtask,
 };
-

@@ -14,6 +14,7 @@ const productRoutes = require('./src/routes/product.routes');
 const appointmentOrderRoutes = require('./src/routes/appointmentOrder.routes');
 const cageRoutes = require('./src/routes/cage.routes');
 const cageAssignmentRoutes = require('./src/routes/cageAssignment.routes');
+const roomRoutes = require('./src/routes/room.routes');
 const appointmentServiceRoutes = require('./src/routes/appointmentService.routes');
 const medicalRecordRoutes = require('./src/routes/medicalRecord.routes');
 const subtaskRequestRoutes = require('./src/routes/subtaskRequest.routes');
@@ -46,6 +47,7 @@ app.use('/api/products', productRoutes);
 app.use('/api/appointment-orders', appointmentOrderRoutes);
 app.use('/api/cages', cageRoutes);
 app.use('/api/cage-assignments', cageAssignmentRoutes);
+app.use('/api/rooms', roomRoutes);
 app.use('/api/appointment-services', appointmentServiceRoutes);
 app.use('/api/medical-records', medicalRecordRoutes);
 app.use('/api/subtask-requests', subtaskRequestRoutes);
@@ -71,7 +73,13 @@ app.use((err, req, res, next) => {
 
 // Chỉ kết nối DB, khởi chạy background jobs + mở port khi chạy trực tiếp (npm start); test sẽ require app mà không listen
 if (require.main === module) {
-    connectDB().then(() => {
+    connectDB().then(async () => {
+        try {
+            const { ensureDefaultRooms } = require('./src/services/room.service');
+            await ensureDefaultRooms();
+        } catch (err) {
+            console.error('Không thể khởi tạo phòng chuyên dụng mặc định:', err.message);
+        }
         startBackgroundJobs();
     });
     const PORT = process.env.PORT || 9999;

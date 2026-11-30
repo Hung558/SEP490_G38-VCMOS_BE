@@ -68,10 +68,10 @@ beforeAll(async () => {
   ]);
 
   await Cage.create([
-    { label: 'H-01', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, status: 'Occupied' },
-    { label: 'H-02', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, status: 'Available' },
-    { label: 'W-01', size: 'L', maxWeightKg: 30, zone: 'InpatientWard', isIsolated: false, status: 'Occupied' },
-    { label: 'ISO-01', size: 'M', maxWeightKg: 15, zone: 'InpatientWard', isIsolated: true, status: 'Available' },
+    { label: 'H-01', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
+    { label: 'H-02', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 2, status: 'Available' },
+    { label: 'W-01', size: 'L', maxWeightKg: 30, zone: 'InpatientWard', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
+    { label: 'ISO-01', size: 'M', maxWeightKg: 15, zone: 'InpatientWard', isIsolated: true, gridRow: 1, gridCol: 1, status: 'Available' },
   ]);
 
   // --- Dữ liệu cố định trong khoảng 2026-11-10 .. 2026-11-12 (3 ngày) ---

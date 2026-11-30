@@ -1,3 +1,4 @@
+const { isValidObjectId } = require('mongoose');
 const { isBlank } = require('./auth.validator');
 
 const SERVICE_CATEGORIES = ['Examination', 'Vaccination', 'Grooming', 'Paraclinical', 'Inpatient'];
@@ -14,6 +15,7 @@ const validateCreateService = ({
   name,
   category,
   requiredRole,
+  defaultRoomId,
   defaultDuration,
   basePrice,
   description,
@@ -73,6 +75,12 @@ const validateCreateService = ({
   if (requiredRole !== undefined && requiredRole !== null && requiredRole !== '') {
     if (!SERVICE_ROLES.includes(requiredRole)) {
       errors.requiredRole = `Vai trò thực hiện phải là một trong: ${SERVICE_ROLES.join(', ')}`;
+    }
+  }
+
+  if (defaultRoomId !== undefined && defaultRoomId !== null && defaultRoomId !== '') {
+    if (typeof defaultRoomId !== 'string' || !isValidObjectId(defaultRoomId.trim())) {
+      errors.defaultRoomId = 'Mã phòng mặc định (defaultRoomId) không hợp lệ';
     }
   }
 

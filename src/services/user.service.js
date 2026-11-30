@@ -283,9 +283,44 @@ const changeMyPassword = async (userId, currentPassword, newPassword, otp) => {
   });
 };
 
+const DEFAULT_WORKLOAD_DURATION_MINUTES = 30;
+
+// Tổng hợp độ đông hàng đợi thời gian thực cho 1 bác sĩ từ danh sách ca InProgress/Waiting
+const buildWorkloadSummary = (activeServices = []) => {
+  let inProgressCount = 0;
+  let waitingCount = 0;
+  let estimatedWaitMinutes = 0;
+
+  for (const svc of activeServices) {
+    if (svc.status === 'InProgress') inProgressCount += 1;
+    else if (svc.status === 'Waiting') waitingCount += 1;
+
+    const rawDuration = svc.serviceId?.defaultDuration;
+    const duration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0
+        ? rawDuration
+        : DEFAULT_WORKLOAD_DURATION_MINUTES;
+    estimatedWaitMinutes += duration;
+  }
+
+  const totalActiveCount = inProgressCount + waitingCount;
+  let workloadStatus = 'Free';
+  if (totalActiveCount >= 3) workloadStatus = 'Busy';
+  else if (totalActiveCount >= 1) workloadStatus = 'InExam';
+
+  return {
+    inProgressCount,
+    waitingCount,
+    totalActiveCount,
+    estimatedWaitMinutes,
+    workloadStatus,
+  };
+};
+
 // Danh sách nhân viên (Veterinarian, Groomer) khả dụng:
 // - Lọc theo vai trò của serviceId (nếu truyền) hoặc role
 // - Loại trừ nhân sự đã báo bận trong StaffSchedule theo (date/workDate, shift/time)
+// - Nếu includeWorkload = true: tính tải thực tế cho từng Veterinarian và sắp xếp bác sĩ rảnh nhất lên đầu
 // - Tìm theo tên/mã/SĐT và phân trang
 const listStaff = async ({
   role,
@@ -296,6 +331,7 @@ const listStaff = async ({
   shift,
   time,
   serviceId,
+  includeWorkload = false,
   page = 1,
   limit = 10,
 }) => {
@@ -357,14 +393,157 @@ const listStaff = async ({
 
   const skip = (page - 1) * limit;
 
-  const [items, total] = await Promise.all([
-    User.find(filter).select(STAFF_FIELDS).sort({ fullName: 1, _id: 1 }).skip(skip).limit(limit).lean(),
-    User.countDocuments(filter),
-  ]);
+  if (!includeWorkload) {
+    const [items, total] = await Promise.all([
+      User.find(filter).select(STAFF_FIELDS).sort({ fullName: 1, _id: 1 }).skip(skip).limit(limit).lean(),
+      User.countDocuments(filter),
+    ]);
+
+    return {
+      items,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  // Khi cần tính độ đông hàng đợi: tải toàn bộ nhân sự khớp bộ lọc, tính workload rồi mới sort & phân trang
+  const allMatched = await User.find(filter).select(STAFF_FIELDS).sort({ fullName: 1, _id: 1 }).lean();
+  const total = allMatched.length;
+
+  const vetIds = allMatched.filter((u) => u.role === 'Veterinarian').map((u) => u._id);
+  const servicesByVetId = new Map();
+
+  if (vetIds.length > 0) {
+    const AppointmentService = require('../models/AppointmentService');
+    const activeServices = await AppointmentService.find({
+      assignedStaffId: { $in: vetIds },
+      status: { $in: ['InProgress', 'Waiting'] },
+    })
+      .select('assignedStaffId status serviceId')
+      .populate('serviceId', 'defaultDuration')
+      .lean();
+
+    for (const svc of activeServices) {
+      const key = String(svc.assignedStaffId);
+      if (!servicesByVetId.has(key)) servicesByVetId.set(key, []);
+      servicesByVetId.get(key).push(svc);
+    }
+  }
+
+  const enriched = allMatched.map((staff) => {
+    if (staff.role !== 'Veterinarian') return staff;
+    const workload = buildWorkloadSummary(servicesByVetId.get(String(staff._id)) || []);
+    return { ...staff, workload };
+  });
+
+  // Sắp xếp bác sĩ ít thời gian chờ và ít ca nhất lên đầu để lễ tân dễ điều phối
+  enriched.sort((a, b) => {
+    const waitA = a.workload ? a.workload.estimatedWaitMinutes : Number.MAX_SAFE_INTEGER;
+    const waitB = b.workload ? b.workload.estimatedWaitMinutes : Number.MAX_SAFE_INTEGER;
+    if (waitA !== waitB) return waitA - waitB;
+
+    const countA = a.workload ? a.workload.totalActiveCount : Number.MAX_SAFE_INTEGER;
+    const countB = b.workload ? b.workload.totalActiveCount : Number.MAX_SAFE_INTEGER;
+    if (countA !== countB) return countA - countB;
+
+    const nameCmp = String(a.fullName || '').localeCompare(String(b.fullName || ''), 'vi');
+    if (nameCmp !== 0) return nameCmp;
+
+    return String(a._id).localeCompare(String(b._id));
+  });
+
+  const pagedItems = enriched.slice(skip, skip + limit);
 
   return {
-    items,
+    items: pagedItems,
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+  };
+};
+
+// Lớp 2: Lễ tân / Admin xem chi tiết hàng đợi hiện tại (InProgress & Waiting) của 1 Bác sĩ
+const getStaffQueueDetail = async (staffId) => {
+  const staff = await User.findById(staffId).select(STAFF_FIELDS).lean();
+  if (!staff) {
+    throw httpError(404, 'Không tìm thấy nhân sự');
+  }
+  if (staff.role !== 'Veterinarian') {
+    throw httpError(400, 'Chỉ hỗ trợ xem chi tiết hàng đợi cho Bác sĩ thú y (Veterinarian)');
+  }
+
+  const AppointmentService = require('../models/AppointmentService');
+  const activeServices = await AppointmentService.find({
+    assignedStaffId: staff._id,
+    status: { $in: ['InProgress', 'Waiting'] },
+  })
+    .select('orderId serviceId status isEmergency queueNo enqueueAt createdAt')
+    .populate('serviceId', 'code name defaultDuration')
+    .populate({
+      path: 'orderId',
+      select: 'code petId',
+      populate: { path: 'petId', select: 'code name species breed' },
+    })
+    .lean();
+
+  const workload = buildWorkloadSummary(activeServices);
+  const nowMs = Date.now();
+
+  // Sắp xếp: InProgress trước Waiting -> cấp cứu (isEmergency) trước -> vào hàng đợi sớm nhất trước (enqueueAt ASC)
+  const sorted = [...activeServices].sort((a, b) => {
+    const statusRankA = a.status === 'InProgress' ? 0 : 1;
+    const statusRankB = b.status === 'InProgress' ? 0 : 1;
+    if (statusRankA !== statusRankB) return statusRankA - statusRankB;
+
+    const emA = a.isEmergency ? 1 : 0;
+    const emB = b.isEmergency ? 1 : 0;
+    if (emA !== emB) return emB - emA;
+
+    const timeA = a.enqueueAt ? new Date(a.enqueueAt).getTime() : new Date(a.createdAt || 0).getTime();
+    const timeB = b.enqueueAt ? new Date(b.enqueueAt).getTime() : new Date(b.createdAt || 0).getTime();
+    return timeA - timeB;
+  });
+
+  const items = sorted.map((svc) => {
+    const order = svc.orderId && typeof svc.orderId === 'object' ? svc.orderId : null;
+    const pet = order && order.petId && typeof order.petId === 'object' ? order.petId : null;
+    const serviceDoc = svc.serviceId && typeof svc.serviceId === 'object' ? svc.serviceId : null;
+    const refTime = svc.enqueueAt || svc.createdAt;
+    const waitingMinutes = refTime
+      ? Math.max(0, Math.floor((nowMs - new Date(refTime).getTime()) / 60000))
+      : 0;
+
+    return {
+      appointmentServiceId: svc._id,
+      orderId: order ? order._id : svc.orderId || null,
+      orderCode: order ? order.code : null,
+      pet: pet
+        ? {
+            code: pet.code,
+            name: pet.name,
+            species: pet.species,
+            breed: pet.breed,
+          }
+        : null,
+      service: serviceDoc
+        ? {
+            code: serviceDoc.code,
+            name: serviceDoc.name,
+            defaultDuration:
+              typeof serviceDoc.defaultDuration === 'number' && serviceDoc.defaultDuration > 0
+                ? serviceDoc.defaultDuration
+                : DEFAULT_WORKLOAD_DURATION_MINUTES,
+          }
+        : null,
+      status: svc.status,
+      isEmergency: Boolean(svc.isEmergency),
+      queueNo: svc.queueNo ?? null,
+      enqueueAt: svc.enqueueAt || null,
+      waitingMinutes,
+    };
+  });
+
+  return {
+    staff,
+    workload,
+    items,
   };
 };
 
@@ -377,5 +556,7 @@ module.exports = {
   resetPassword,
   sendChangePasswordOtp,
   changeMyPassword,
-  listStaff
+  listStaff,
+  getStaffQueueDetail,
+  buildWorkloadSummary,
 };

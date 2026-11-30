@@ -350,6 +350,8 @@ describe('Nhóm 1: Vá các lỗi logic đặt lịch, check-in, phân công, b�
         maxWeightKg: 10,
         zone: 'Holding',
         isIsolated: false,
+        gridRow: 1,
+        gridCol: 1,
         status: 'Available',
       },
       {
@@ -358,6 +360,8 @@ describe('Nhóm 1: Vá các lỗi logic đặt lịch, check-in, phân công, b�
         maxWeightKg: 35,
         zone: 'Holding',
         isIsolated: false,
+        gridRow: 1,
+        gridCol: 2,
         status: 'Available',
       },
     ]);

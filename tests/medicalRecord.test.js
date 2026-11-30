@@ -162,11 +162,17 @@ beforeAll(async () => {
     {
       label: 'W-01',
       size: 'M',
+      zone: 'Holding',
+      gridRow: 1,
+      gridCol: 1,
       status: 'Available',
     },
     {
       label: 'W-02',
       size: 'M',
+      zone: 'Holding',
+      gridRow: 1,
+      gridCol: 2,
       status: 'Available',
     },
   ]);
@@ -331,7 +337,18 @@ describe('MedicalRecord Workflow (/api/medical-records)', () => {
     });
 
     it('chặn hoàn tất ca khám khi vẫn còn SubtaskRequest cận lâm sàng chưa hoàn thành theo MSG26 (409)', async () => {
+      const Room = require('../src/models/Room');
+      const labRoom = await Room.create({
+        code: 'RM-MED001',
+        name: 'Paraclinical Room MED',
+        roomType: 'Paraclinical',
+        allowedRole: 'Veterinarian',
+        status: 'Active',
+      });
+
       const subtask = await SubtaskRequest.create({
+        code: 'SUB-MED001',
+        roomId: labRoom._id,
         appointmentServiceId: firstServiceDoc._id,
         requestedById: vetUser._id,
         assignedStaffId: otherVetUser._id,
@@ -421,6 +438,9 @@ describe('MedicalRecord Workflow (/api/medical-records)', () => {
       const smallCage = await Cage.create({
         label: 'W-SMALL',
         size: 'S',
+        zone: 'Holding',
+        gridRow: 2,
+        gridCol: 1,
         status: 'Available',
       });
 

@@ -57,6 +57,19 @@ async function getCages(req, res) {
   }
 }
 
+async function getCageLayout(req, res) {
+  try {
+    const layout = await cageService.getCageLayout();
+
+    return res.status(200).json({
+      success: true,
+      data: layout,
+    });
+  } catch (err) {
+    return handleError(res, err);
+  }
+}
+
 async function getCageById(req, res) {
   try {
     const id = cageValidator.validateCageId(req.params.id);
@@ -87,9 +100,26 @@ async function updateCage(req, res) {
   }
 }
 
+async function deleteCage(req, res) {
+  try {
+    const id = cageValidator.validateCageId(req.params.id);
+    const deleted = await cageService.deleteCage(id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Xóa chuồng khỏi sơ đồ thành công',
+      data: deleted,
+    });
+  } catch (err) {
+    return handleError(res, err);
+  }
+}
+
 module.exports = {
   createCage,
   getCages,
+  getCageLayout,
   getCageById,
   updateCage,
+  deleteCage,
 };

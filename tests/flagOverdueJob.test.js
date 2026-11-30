@@ -13,6 +13,8 @@ const Service = require('../src/models/Service');
 const AppointmentOrder = require('../src/models/AppointmentOrder');
 const AppointmentService = require('../src/models/AppointmentService');
 const {
+  DEFAULT_OVERDUE_CRON,
+  DEFAULT_OVERDUE_GRACE_MINUTES,
   flagOverdueAppointments,
   runFlagOverdueWithRetry,
   scheduleFlagOverdueJob,
@@ -345,5 +347,97 @@ describe('JOB-01 — Đánh dấu lịch hẹn quá hạn Overdue (UC-23, BR-08,
 
     expect(opsRes.status).toBe(200);
     expect(opsRes.body.appointments.byStatus.Overdue).toBe(1);
+  });
+
+  test('7. Quy tắc 30 phút (JOB-01): phút thứ 29 KHÔNG bị Overdue; đúng phút 30–31 chuyển Overdue; fallback scheduledStart khi slotStart null', async () => {
+    expect(DEFAULT_OVERDUE_CRON).toBe('*/5 * * * *');
+    expect(DEFAULT_OVERDUE_GRACE_MINUTES).toBe(30);
+
+    const today = '2026-11-30';
+    const [orderWithSlot, orderFallbackSvc, checkedInOrder, yesterdayOrder] =
+      await AppointmentOrder.create([
+        {
+          code: 'APT-30M-01',
+          petId: pet1._id,
+          ownerId: owner._id,
+          date: today,
+          slotStart: '09:00',
+          isOnline: true,
+          derivedStatus: 'Booked',
+          checkedInAt: null,
+        },
+        {
+          code: 'APT-30M-02',
+          petId: pet2._id,
+          ownerId: owner._id,
+          date: today,
+          slotStart: null,
+          isOnline: true,
+          derivedStatus: 'Booked',
+          checkedInAt: null,
+        },
+        {
+          code: 'APT-30M-CHK',
+          petId: pet1._id,
+          ownerId: owner._id,
+          date: today,
+          slotStart: '09:00',
+          isOnline: true,
+          derivedStatus: 'CheckedIn',
+          checkedInAt: new Date(`${today}T09:05:00+07:00`),
+        },
+        {
+          code: 'APT-30M-YEST',
+          petId: pet2._id,
+          ownerId: owner._id,
+          date: '2026-11-29',
+          slotStart: '18:00',
+          isOnline: true,
+          derivedStatus: 'Booked',
+          checkedInAt: null,
+        },
+      ]);
+
+    const [svcSlot1, svcSlot2, svcFallback] = await AppointmentService.create([
+      { orderId: orderWithSlot._id, serviceId: examService._id, sequenceNo: 1, scheduledStart: '09:00', status: 'Booked' },
+      { orderId: orderWithSlot._id, serviceId: groomService._id, sequenceNo: 2, scheduledStart: '09:30', status: 'Booked' },
+      { orderId: orderFallbackSvc._id, serviceId: examService._id, sequenceNo: 1, scheduledStart: '09:00', status: 'Booked' },
+    ]);
+
+    // Phút thứ 29 sau giờ hẹn (09:29+07:00) -> chỉ đơn hôm qua bị Overdue, 2 đơn 09:00 hôm nay CHƯA bị Overdue
+    const at29Min = await flagOverdueAppointments({
+      now: new Date(`${today}T09:29:00+07:00`),
+      includePastDates: true,
+    });
+    expect(at29Min.flaggedCount).toBe(1);
+    expect(at29Min.flaggedOrders[0].code).toBe('APT-30M-YEST');
+    expect(at29Min.notDueYetCount).toBe(2);
+
+    const stillBooked = await AppointmentOrder.findById(orderWithSlot._id).lean();
+    expect(stillBooked.derivedStatus).toBe('Booked');
+
+    // Đúng phút thứ 30 (09:30+07:00) -> cả 2 đơn 09:00 chuyển Overdue; đơn CheckedIn giữ nguyên
+    const at30Min = await flagOverdueAppointments({
+      now: new Date(`${today}T09:30:00+07:00`),
+      includePastDates: true,
+    });
+    expect(at30Min.flaggedCount).toBe(2);
+    expect(at30Min.flaggedOrders.map((o) => o.code).sort()).toEqual(['APT-30M-01', 'APT-30M-02']);
+
+    const [reSlot, reFallback, reCheckedIn, reSvc1, reSvc2, reSvcFb] = await Promise.all([
+      AppointmentOrder.findById(orderWithSlot._id).lean(),
+      AppointmentOrder.findById(orderFallbackSvc._id).lean(),
+      AppointmentOrder.findById(checkedInOrder._id).lean(),
+      AppointmentService.findById(svcSlot1._id).lean(),
+      AppointmentService.findById(svcSlot2._id).lean(),
+      AppointmentService.findById(svcFallback._id).lean(),
+    ]);
+
+    expect(reSlot.derivedStatus).toBe('Overdue');
+    expect(reFallback.derivedStatus).toBe('Overdue');
+    expect(reCheckedIn.derivedStatus).toBe('CheckedIn');
+    expect(reSvc1.status).toBe('Overdue');
+    expect(reSvc2.status).toBe('Booked');
+    expect(reSvcFb.status).toBe('Overdue');
   });
 });

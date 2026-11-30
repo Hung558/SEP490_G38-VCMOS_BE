@@ -1,21 +1,21 @@
 const {
   scheduleFlagOverdueJob,
   runFlagOverdueWithRetry,
-  getYesterdayStringVN,
 } = require('./flagOverdueAppointments.job');
 
 /**
  * Khởi chạy toàn bộ tiến trình ngầm (Background Jobs) khi server chạy trực tiếp.
- * - JOB-01: Chạy tự động lúc 23:59 hằng ngày (Asia/Ho_Chi_Minh) để đánh dấu Overdue các đơn Booked chưa check-in.
- * - Khi server vừa khởi động: quét bù các đơn từ ngày hôm qua trở về trước (date < hôm nay) để không bỏ sót
- *   nếu server từng tắt lúc 23:59, đồng thời tuyệt đối không đụng vào các đơn Booked của ngày hôm nay.
+ * - JOB-01: Chạy định kỳ mỗi 5 phút (Asia/Ho_Chi_Minh) để đánh dấu Overdue các đơn Booked chưa check-in
+ *   khi đã quá giờ hẹn 30 phút (hoặc thuộc các ngày trước đó).
+ * - Khi server vừa khởi động: quét bù ngay tại thời điểm hiện tại (now) để xử lý các đơn quá hạn 30 phút
+ *   trong lúc server tạm tắt mà vẫn bảo toàn các đơn chưa tới hạn.
  */
 const startBackgroundJobs = () => {
   const overdueTask = scheduleFlagOverdueJob();
 
-  // Quét bù bất đồng bộ các ngày đã qua (< hôm nay) ngay sau khi DB kết nối
+  // Quét bù bất đồng bộ ngay sau khi DB kết nối theo đúng quy tắc 30 phút mới
   runFlagOverdueWithRetry({
-    targetDate: getYesterdayStringVN(),
+    now: new Date(),
     includePastDates: true,
     maxRetries: 2,
     retryDelayMs: 5000,

@@ -137,6 +137,7 @@ const triggerFlagOverdue = async (req, res) => {
   const body = req.body || {};
   const targetDate = body.date !== undefined ? String(body.date).trim() : getDateStringVN();
   const includePastDates = body.includePastDates === undefined ? true : Boolean(body.includePastDates);
+  let graceMinutes;
 
   if (!isValidDateString(targetDate)) {
     return res.status(400).json({
@@ -145,8 +146,24 @@ const triggerFlagOverdue = async (req, res) => {
     });
   }
 
+  if (body.graceMinutes !== undefined && body.graceMinutes !== null && body.graceMinutes !== '') {
+    const parsedGrace = Number(body.graceMinutes);
+    if (!Number.isFinite(parsedGrace) || parsedGrace < 0) {
+      return res.status(400).json({
+        message: 'Thời gian ân hạn (graceMinutes) phải là số không âm',
+        errors: { graceMinutes: 'Thời gian ân hạn (graceMinutes) phải là số không âm' },
+      });
+    }
+    graceMinutes = parsedGrace;
+  }
+
   try {
-    const result = await flagOverdueAppointments({ targetDate, includePastDates });
+    const result = await flagOverdueAppointments({
+      now: new Date(),
+      targetDate,
+      includePastDates,
+      graceMinutes,
+    });
     return res.status(200).json({
       message: 'Đã chạy tiến trình đánh dấu lịch hẹn quá hạn (JOB-01)',
       data: result,

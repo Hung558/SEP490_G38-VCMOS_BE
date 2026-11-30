@@ -97,8 +97,8 @@ beforeAll(async () => {
   ]);
 
   const [holdingCage, wardCage] = await Cage.create([
-    { label: 'H-01', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, status: 'Occupied' },
-    { label: 'W-01', size: 'M', maxWeightKg: 15, zone: 'InpatientWard', isIsolated: false, status: 'Occupied' },
+    { label: 'H-01', size: 'M', maxWeightKg: 15, zone: 'Holding', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
+    { label: 'W-01', size: 'M', maxWeightKg: 15, zone: 'InpatientWard', isIsolated: false, gridRow: 1, gridCol: 1, status: 'Occupied' },
   ]);
 
   // Mốc 1 (cũ hơn): Đơn Done gồm Khám bệnh (có SOAP + Subtask) + Spa (có GroomingNote) + Hóa đơn đã thanh toán
@@ -164,7 +164,18 @@ beforeAll(async () => {
     status: 'Finalized',
   });
 
+  const Room = require('../src/models/Room');
+  const labRoom = await Room.create({
+    code: 'RM-TL0001',
+    name: 'Paraclinical Room TL',
+    roomType: 'Paraclinical',
+    allowedRole: 'Veterinarian',
+    status: 'Active',
+  });
+
   await SubtaskRequest.create({
+    code: 'SUB-TL0001',
+    roomId: labRoom._id,
     appointmentServiceId: order1ExamSvc._id,
     serviceId: labService._id,
     requestedById: vet._id,
