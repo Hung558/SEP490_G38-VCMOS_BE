@@ -334,7 +334,7 @@ describe('Unit Test — Chuẩn hóa JSON & Cơ chế luân chuyển AI (T-50)',
     expect(result.recommendedServices[0].code).toBe('SRV-AI0001');
     expect(result.recommendedServices[0].name).toBe('Khám tổng quát lâm sàng');
     expect(result.recommendedServices[0].basePrice).toBe(150000);
-    expect(result.bookingNoteDraft).toContain('Mức độ: Urgent');
+    expect(result.bookingNoteDraft).toContain('Mức độ: Khẩn cấp');
     expect(result.bookingNoteDraft).toContain('Chảy dãi nhiều');
   });
 
