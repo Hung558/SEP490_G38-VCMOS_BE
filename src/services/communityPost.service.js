@@ -259,7 +259,19 @@ const previewTimelineFromHistory = async (currentUser, { petId }) => {
 // Mốc (đã lọc) → timelineItem lưu trong bài (đúng 3 trường của schema: date, title, imageUrl)
 const toTimelineItem = ({ date, title, imageUrl }) => ({ date, title, imageUrl });
 
-const createTimelineShareFromHistory = async (currentUser, { petId, orderIds, content }) => {
+/**
+ * Tạo bài TimelineShare từ lịch sử khám, cho phép chủ nuôi thêm ảnh của chính mình:
+ * - `files.image`: ảnh chính của bài (post.imageUrl)
+ * - `files.timelineImages[milestoneImages[].imageIndex]`: ảnh cho mốc của đơn `orderId`, thay cho ảnh before/after
+ *   tự động lấy từ dịch vụ. Mốc không được gán ảnh vẫn dùng ảnh tự động (nếu có).
+ * Mọi ảnh đều là file tải lên Cloudinary; chỉ tải những ảnh thực sự được dùng, một ảnh dùng cho nhiều mốc chỉ tải 1 lần.
+ * Toàn bộ kiểm tra được làm trước khi tải ảnh để không tốn upload khi request không hợp lệ.
+ */
+const createTimelineShareFromHistory = async (
+  currentUser,
+  { petId, orderIds, content, milestoneImages = [] },
+  { image, timelineImages = [] } = {}
+) => {
   const { pet, milestones } = await buildTimelineFromHistory(currentUser, petId, orderIds);
 
   if (milestones.length === 0) {
@@ -268,12 +280,40 @@ const createTimelineShareFromHistory = async (currentUser, { petId, orderIds, co
     });
   }
 
+  // orderId → imageIndex; orderId phải nằm trong các mốc sẽ được đăng
+  const imageIndexByOrder = new Map(milestoneImages.map(({ orderId, imageIndex }) => [orderId, imageIndex]));
+  const milestoneOrderIds = new Set(milestones.map((m) => String(m.orderId)));
+  if ([...imageIndexByOrder.keys()].some((orderId) => !milestoneOrderIds.has(orderId))) {
+    throw httpError(400, 'Dữ liệu không hợp lệ', {
+      milestoneImages: 'Có đơn khám được gắn ảnh nhưng không nằm trong các mốc sẽ chia sẻ',
+    });
+  }
+
+  const uploads = new Map(); // imageIndex → Promise<url>
+  const uploadTimelineImage = (index) => {
+    if (!uploads.has(index)) uploads.set(index, uploadImageBuffer(timelineImages[index].buffer));
+    return uploads.get(index);
+  };
+
+  const [imageUrl, timelineItems] = await Promise.all([
+    image ? uploadImageBuffer(image.buffer) : undefined,
+    Promise.all(
+      milestones.map(async (milestone) => {
+        const item = toTimelineItem(milestone);
+        const imageIndex = imageIndexByOrder.get(String(milestone.orderId));
+        if (imageIndex === undefined) return item;
+        return { ...item, imageUrl: await uploadTimelineImage(imageIndex) };
+      })
+    ),
+  ]);
+
   const post = await CommunityPost.create({
     authorId: currentUser.id,
     petId: pet._id,
     postType: 'TimelineShare',
     content,
-    timelineItems: milestones.map(toTimelineItem),
+    imageUrl,
+    timelineItems,
     status: MANAGEABLE_STATUS, // luôn PendingReview, chờ Admin/Receptionist duyệt
   });
 

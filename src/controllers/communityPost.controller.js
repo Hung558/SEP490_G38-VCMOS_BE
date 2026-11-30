@@ -55,10 +55,13 @@ const previewTimelineShare = async (req, res, next) => {
 // POST /api/community-posts/timeline-share
 const createTimelineShare = async (req, res, next) => {
   try {
-    const { errors, value } = validateTimelineShareBody(req.body);
+    const files = extractFiles(req);
+    const { errors, value } = validateTimelineShareBody(req.body, {
+      timelineImageCount: files.timelineImages.length,
+    });
     if (errors) return sendValidationError(res, errors);
 
-    const post = await communityPostService.createTimelineShareFromHistory(req.user, value);
+    const post = await communityPostService.createTimelineShareFromHistory(req.user, value, files);
     return res.status(201).json({
       message: 'Đã gửi bài chia sẻ hành trình, vui lòng chờ duyệt',
       post,

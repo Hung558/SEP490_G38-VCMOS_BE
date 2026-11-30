@@ -264,16 +264,32 @@ const validateTimelinePreviewQuery = (query = {}) => {
   return { errors: Object.keys(errors).length > 0 ? errors : null, value };
 };
 
+// Trường multipart là chuỗi: thử parse JSON. Không phải chuỗi thì giữ nguyên (request application/json).
+const parseJsonField = (raw) => {
+  if (typeof raw !== 'string') return { value: raw };
+  if (raw.trim() === '') return { value: undefined };
+  try {
+    return { value: JSON.parse(raw) };
+  } catch {
+    return { error: true };
+  }
+};
+
 /**
- * Kiểm tra body tạo bài TimelineShare từ lịch sử khám (application/json).
- * Chỉ nhận: petId, orderIds (tuỳ chọn, bỏ trống = tất cả đơn Done gần nhất), content (tuỳ chọn).
- * Không nhận bất kỳ nội dung timeline nào từ client: mốc thời gian luôn do server dựng từ dữ liệu khám.
- * @returns {{ errors: Object|null, value: { petId?: string, orderIds?: string[], content: string } }}
+ * Kiểm tra body tạo bài TimelineShare từ lịch sử khám (application/json hoặc multipart/form-data).
+ * Chỉ nhận: petId, orderIds (tuỳ chọn, bỏ trống = tất cả đơn Done gần nhất), content (tuỳ chọn),
+ * milestoneImages (tuỳ chọn): gắn ảnh chủ nuôi tải lên (`timelineImages[imageIndex]`) cho mốc của đơn `orderId`.
+ * Không nhận bất kỳ nội dung timeline nào từ client: mốc thời gian luôn do server dựng từ dữ liệu khám;
+ * ảnh chỉ có thể là file tải lên (không nhận URL ngoài).
+ * Với multipart, `orderIds` và `milestoneImages` được gửi dưới dạng chuỗi JSON.
+ * @param {Object} body
+ * @param {{ timelineImageCount?: number }} [options] số ảnh `timelineImages` đã được tải lên
+ * @returns {{ errors: Object|null, value: { petId?: string, orderIds?: string[], content: string, milestoneImages: Array<{orderId: string, imageIndex: number}> } }}
  */
-const validateTimelineShareBody = (body) => {
+const validateTimelineShareBody = (body, { timelineImageCount = 0 } = {}) => {
   const errors = {};
   const src = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  const value = { content: '' };
+  const value = { content: '', milestoneImages: [] };
 
   if (isBlank(src.petId)) {
     errors.petId = 'Thú cưng là bắt buộc';
@@ -283,13 +299,27 @@ const validateTimelineShareBody = (body) => {
     value.petId = src.petId;
   }
 
-  if (!isBlank(src.orderIds)) {
-    if (!Array.isArray(src.orderIds) || src.orderIds.length === 0) {
+  // orderIds: mảng JSON, hoặc chuỗi JSON (multipart), hoặc một ObjectId đơn lẻ (multipart)
+  let rawOrderIds = src.orderIds;
+  if (typeof rawOrderIds === 'string' && isObjectId(rawOrderIds.trim())) {
+    rawOrderIds = [rawOrderIds.trim()];
+  } else {
+    const parsed = parseJsonField(rawOrderIds);
+    if (parsed.error) {
       errors.orderIds = 'orderIds phải là mảng gồm ít nhất 1 ID đơn khám';
-    } else if (!src.orderIds.every(isObjectId)) {
+      rawOrderIds = undefined;
+    } else {
+      rawOrderIds = parsed.value;
+    }
+  }
+
+  if (!errors.orderIds && !isBlank(rawOrderIds)) {
+    if (!Array.isArray(rawOrderIds) || rawOrderIds.length === 0) {
+      errors.orderIds = 'orderIds phải là mảng gồm ít nhất 1 ID đơn khám';
+    } else if (!rawOrderIds.every(isObjectId)) {
       errors.orderIds = 'orderIds chứa ID đơn khám không hợp lệ';
     } else {
-      const unique = [...new Set(src.orderIds)];
+      const unique = [...new Set(rawOrderIds)];
       if (unique.length > MAX_TIMELINE_ITEMS) {
         errors.orderIds = `Tối đa ${MAX_TIMELINE_ITEMS} đơn khám`;
       } else {
@@ -305,6 +335,46 @@ const validateTimelineShareBody = (body) => {
       errors.content = `Nội dung tối đa ${MAX_CONTENT_LENGTH} ký tự`;
     } else {
       value.content = src.content.trim();
+    }
+  }
+
+  // milestoneImages: [{ orderId, imageIndex }]
+  const parsedImages = parseJsonField(src.milestoneImages);
+  if (parsedImages.error) {
+    errors.milestoneImages = 'milestoneImages phải là JSON hợp lệ';
+  } else if (!isBlank(parsedImages.value)) {
+    const list = parsedImages.value;
+    if (!Array.isArray(list)) {
+      errors.milestoneImages = 'milestoneImages phải là một mảng';
+    } else if (list.length > MAX_TIMELINE_ITEMS) {
+      errors.milestoneImages = `Tối đa ${MAX_TIMELINE_ITEMS} mốc có ảnh`;
+    } else {
+      const seen = new Set();
+      let message = null;
+
+      for (const entry of list) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !isObjectId(entry.orderId)) {
+          message = 'milestoneImages[].orderId phải là ID đơn khám hợp lệ';
+        } else if (
+          !Number.isInteger(entry.imageIndex) ||
+          entry.imageIndex < 0 ||
+          entry.imageIndex >= timelineImageCount
+        ) {
+          message = 'imageIndex không khớp với ảnh nào trong timelineImages';
+        } else if (seen.has(entry.orderId)) {
+          message = 'Mỗi đơn khám chỉ được gắn một ảnh';
+        } else if (value.orderIds && !value.orderIds.includes(entry.orderId)) {
+          message = 'milestoneImages chứa đơn khám không nằm trong orderIds';
+        }
+        if (message) break;
+        seen.add(entry.orderId);
+        value.milestoneImages.push({ orderId: entry.orderId, imageIndex: entry.imageIndex });
+      }
+
+      if (message) {
+        errors.milestoneImages = message;
+        value.milestoneImages = [];
+      }
     }
   }
 
