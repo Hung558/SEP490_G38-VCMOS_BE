@@ -546,5 +546,55 @@ describe('Walk-in Customer Reception & BR-04 Activation (/api/appointment-orders
       expect(walkInRes.status).toBe(201);
       expect(walkInRes.body.data.appointment.derivedStatus).toBe('CheckedIn');
     });
+
+    test('Cho phép đặt lịch Online và tạo Walk-in tiếp trong cùng ngày nếu đơn trước của thú cưng đã Overdue', async () => {
+      const todayVN = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+        new Date()
+      );
+      const owner = await User.findOne({ phone: '0901000002' });
+      const pet = await Pet.create({
+        code: 'PET-OVR01',
+        ownerId: owner._id,
+        name: 'Bé Trễ Hẹn Sáng',
+        species: 'Chó',
+        weight: 6,
+      });
+
+      // Đơn hồi sáng đã bị quá hạn 30 phút (Overdue)
+      await AppointmentOrder.create({
+        code: 'APT-OVR01',
+        petId: pet._id,
+        ownerId: owner._id,
+        date: todayVN,
+        slotStart: '08:00',
+        isOnline: true,
+        derivedStatus: 'Overdue',
+      });
+
+      // 1. Khách đặt lại lịch Online khung giờ khác trong cùng ngày -> phải cho phép (201)
+      const onlineRes = await request(app)
+        .post('/api/appointment-orders/online')
+        .set('Authorization', `Bearer ${petOwnerToken}`)
+        .send({ petId: pet._id.toString(), date: todayVN, note: 'Đặt lại khung giờ chiều' });
+      expect(onlineRes.status).toBe(201);
+
+      // Giả lập đơn mới cũng bị Overdue để test tiếp luồng Walk-in tại quầy
+      await AppointmentOrder.findByIdAndUpdate(onlineRes.body.data._id, {
+        derivedStatus: 'Overdue',
+      });
+
+      // 2. Khách đến trực tiếp quầy Walk-in trong cùng ngày -> phải cho phép (201)
+      const walkInRes = await request(app)
+        .post('/api/appointment-orders/walk-in')
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({
+          phone: owner.phone,
+          petId: pet._id.toString(),
+          date: todayVN,
+          services: [{ serviceId: medicalService._id, assignedStaffId: vetUser._id }],
+        });
+      expect(walkInRes.status).toBe(201);
+      expect(walkInRes.body.data.appointment.derivedStatus).toBe('CheckedIn');
+    });
   });
 });

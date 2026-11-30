@@ -189,7 +189,7 @@ describe('createOnlineAppointment', () => {
       expect(AppointmentOrder.exists).toHaveBeenCalledWith({
         petId: PET_ID,
         date: input.date,
-        derivedStatus: { $nin: ['Cancelled', 'Done'] },
+        derivedStatus: { $nin: ['Cancelled', 'Done', 'Overdue'] },
       });
       expect(AppointmentOrder.create).not.toHaveBeenCalled();
     });

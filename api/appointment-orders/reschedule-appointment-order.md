@@ -30,10 +30,10 @@ The body replaces the order's whole time (it is not a partial merge).
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `date` | string | Yes | New appointment date, `YYYY-MM-DD`. Must be a real date and not in the past (Vietnam time) |
-| `slotStart` | string | No | New start time, `HH:mm`, within clinic hours (`08:00` – `21:00`, start must be before `21:00`). If `date` is today, must be later than the current time. Must be sent together with `slotEnd` |
-| `slotEnd` | string | No | New end time, `HH:mm`. Must be later than `slotStart` and not after `21:00`. Must be sent together with `slotStart` |
+| `slotStart` | string | No | New start time, `HH:mm`, within clinic hours (`08:00` – `21:00`, start must be before `21:00`). If `date` is today, must be later than the current time |
+| `slotEnd` | string | No | Optional end time, `HH:mm` (must be later than `slotStart`; cannot be sent without `slotStart`). If the order has `Booked` services, BE automatically computes sequential `scheduledStart`/`scheduledEnd` per service by `defaultDuration` and sets `order.slotEnd` to the final service's end time (allowed to finish after `21:00`, up to `23:59`) |
 
-Omit both `slotStart` and `slotEnd` (or send `null`) to clear the time slot; they are then stored as `null`.
+Omit `slotStart` (or send `null`) to clear the time slot; `slotStart`, `slotEnd`, and all `Booked` services' `scheduledStart`/`scheduledEnd` are stored as `null`.
 
 **Example**
 
@@ -49,9 +49,9 @@ Omit both `slotStart` and `slotEnd` (or send `null`) to clear the time slot; the
 
 - Only orders with `derivedStatus = 'Booked'` can be rescheduled. The status check and the update are one atomic operation, so a concurrent check-in or cancellation cannot be overwritten.
 - If the **date changes**:
-  - The pet must not already have another active order (not `Cancelled` / `Done`) on the new date (same rule as online booking).
+  - The pet must not already have another active order (not `Cancelled` / `Done` / `Overdue`) on the new date (same rule as online booking).
   - `reservedCageId` is re-selected for the new date, because a cage reservation is only valid for the original date. It becomes `null` if no suitable cage is free.
-- `scheduledStart` / `scheduledEnd` of the order's `AppointmentService` lines with status `Booked` are set to the new `slotStart` / `slotEnd` (both become `null` when the slot is cleared). Lines in any other status (e.g. `Cancelled`) are left unchanged. The order and its service lines are written in one transaction.
+- When `slotStart` is provided, `scheduledStart` / `scheduledEnd` of each `Booked` `AppointmentService` line are computed sequentially in `sequenceNo` order using each service's `defaultDuration` (fallback `30` minutes), and `order.slotEnd` is synced to the final service's end time (finishing past `21:00` is allowed up to `23:59`). When `slotStart` is cleared (`null`), all `Booked` service lines are cleared to `null`. Lines in any other status (e.g. `Cancelled`) are left unchanged. The order and its service lines are written in one transaction.
 - If only the time slot changes on the same date, `reservedCageId` is left unchanged.
 
 ## Responses
