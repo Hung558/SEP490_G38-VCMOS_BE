@@ -119,6 +119,21 @@ const uploadCommunityPostPhotos = (req, res, next) => {
   return handleCommunityPostPhotos(req, res, next);
 };
 
+/**
+ * Tạo bài TimelineShare từ lịch sử khám: nhận cả `application/json` (không ảnh, giữ tương thích cũ)
+ * lẫn `multipart/form-data` với các trường file tuỳ chọn:
+ * - `image`: ảnh chính của bài (tối đa 1 ảnh)
+ * - `timelineImages`: ảnh do chủ nuôi tải lên cho các mốc (tối đa 10 ảnh); mốc nào dùng ảnh nào được chỉ định
+ *   bằng `milestoneImages[]` = { orderId, imageIndex } (vị trí của ảnh trong `timelineImages`).
+ * Gán `req.files = { image?: [file], timelineImages?: [file, ...] }`.
+ */
+const uploadTimelineSharePhotos = (req, res, next) => {
+  if (!req.is('multipart/form-data')) {
+    return next();
+  }
+  return handleCommunityPostPhotos(req, res, next);
+};
+
 const handleAiAssessmentPhotos = createUploadErrorHandler(
   aiAssessmentPhotos,
   `Chỉ được tải lên tối đa ${MAX_AI_ASSESSMENT_PHOTOS} ảnh qua trường photos (hoặc photo)`,
@@ -150,6 +165,7 @@ module.exports = {
   uploadGroomingNotePhotos,
   uploadSubtaskResultPhoto,
   uploadCommunityPostPhotos,
+  uploadTimelineSharePhotos,
   uploadAiAssessmentPhotos,
   MAX_TIMELINE_IMAGES,
   MAX_AI_ASSESSMENT_PHOTOS,

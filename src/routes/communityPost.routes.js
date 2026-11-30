@@ -1,6 +1,6 @@
 const express = require('express');
 const { protect, authorize } = require('../middlewares/auth.middleware');
-const { uploadCommunityPostPhotos } = require('../middlewares/upload.middleware');
+const { uploadCommunityPostPhotos, uploadTimelineSharePhotos } = require('../middlewares/upload.middleware');
 const communityPostController = require('../controllers/communityPost.controller');
 const communityInteractionController = require('../controllers/communityInteraction.controller');
 
@@ -18,7 +18,8 @@ const petOwnerOnly = [protect, authorize('PetOwner')];
 
 // Các route tĩnh phải khai báo TRƯỚC '/:id'
 router.get('/timeline-share/preview', petOwnerOnly, communityPostController.previewTimelineShare);
-router.post('/timeline-share', petOwnerOnly, communityPostController.createTimelineShare);
+// Nhận JSON (không ảnh) hoặc multipart/form-data (kèm ảnh bìa `image` và ảnh mốc `timelineImages`)
+router.post('/timeline-share', petOwnerOnly, uploadTimelineSharePhotos, communityPostController.createTimelineShare);
 router.post('/reports', petOwnerOnly, communityInteractionController.createReport);
 router.delete('/comments/:commentId', petOwnerOnly, communityInteractionController.deleteComment);
 
