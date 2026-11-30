@@ -1,6 +1,5 @@
 const { isValidObjectId } = require('mongoose');
 
-const ROOM_TYPES = ['Grooming', 'Paraclinical'];
 const ROOM_ALLOWED_ROLES = ['Groomer', 'Veterinarian'];
 const ROOM_STATUSES = ['Active', 'Inactive'];
 const MIN_ROOM_NAME = 2;
@@ -11,6 +10,28 @@ const isBlank = (value) =>
 
 const isPlainObject = (value) =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Kiểm tra và loại bỏ ID trùng lặp trong mảng ObjectId (staffIds / serviceIds)
+const parseObjectIdArray = (rawValue, fieldLabel) => {
+  if (!Array.isArray(rawValue)) {
+    return { error: `${fieldLabel} phải là một mảng danh sách ID` };
+  }
+
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const item of rawValue) {
+    if (typeof item !== 'string' || !isValidObjectId(item.trim())) {
+      return { error: `${fieldLabel} chứa ID không hợp lệ` };
+    }
+    const cleanId = item.trim();
+    if (!seen.has(cleanId)) {
+      seen.add(cleanId);
+      uniqueIds.push(cleanId);
+    }
+  }
+
+  return { value: uniqueIds };
+};
 
 const validateRoomIdParam = (id) => {
   if (isBlank(id) || typeof id !== 'string' || !isValidObjectId(id.trim())) {
@@ -26,14 +47,6 @@ const validateListRoomsQuery = (query = {}) => {
 
   const errors = {};
   const value = {};
-
-  if (!isBlank(query.roomType)) {
-    if (typeof query.roomType !== 'string' || !ROOM_TYPES.includes(query.roomType.trim())) {
-      errors.roomType = `Loại phòng phải là một trong: ${ROOM_TYPES.join(', ')}`;
-    } else {
-      value.roomType = query.roomType.trim();
-    }
-  }
 
   if (!isBlank(query.status)) {
     if (typeof query.status !== 'string' || !ROOM_STATUSES.includes(query.status.trim())) {
@@ -51,6 +64,22 @@ const validateListRoomsQuery = (query = {}) => {
       errors.allowedRole = `Vai trò cho phép phải là một trong: ${ROOM_ALLOWED_ROLES.join(', ')}`;
     } else {
       value.allowedRole = query.allowedRole.trim();
+    }
+  }
+
+  if (!isBlank(query.staffId)) {
+    if (typeof query.staffId !== 'string' || !isValidObjectId(query.staffId.trim())) {
+      errors.staffId = 'ID nhân viên lọc (staffId) không hợp lệ';
+    } else {
+      value.staffId = query.staffId.trim();
+    }
+  }
+
+  if (!isBlank(query.serviceId)) {
+    if (typeof query.serviceId !== 'string' || !isValidObjectId(query.serviceId.trim())) {
+      errors.serviceId = 'ID dịch vụ lọc (serviceId) không hợp lệ';
+    } else {
+      value.serviceId = query.serviceId.trim();
     }
   }
 
@@ -84,15 +113,7 @@ const validateCreateRoomPayload = (body = {}) => {
     }
   }
 
-  if (isBlank(body.roomType) || typeof body.roomType !== 'string') {
-    errors.roomType = 'Loại phòng (roomType) là bắt buộc';
-  } else if (!ROOM_TYPES.includes(body.roomType.trim())) {
-    errors.roomType = `Loại phòng phải là một trong: ${ROOM_TYPES.join(', ')}`;
-  } else {
-    value.roomType = body.roomType.trim();
-  }
-
-  if (!isBlank(body.allowedRole)) {
+  if (body.allowedRole !== undefined && body.allowedRole !== null && body.allowedRole !== '') {
     if (
       typeof body.allowedRole !== 'string' ||
       !ROOM_ALLOWED_ROLES.includes(body.allowedRole.trim())
@@ -101,6 +122,20 @@ const validateCreateRoomPayload = (body = {}) => {
     } else {
       value.allowedRole = body.allowedRole.trim();
     }
+  } else if (body.allowedRole === null || body.allowedRole === '') {
+    value.allowedRole = null;
+  }
+
+  if (body.staffIds !== undefined) {
+    const parsed = parseObjectIdArray(body.staffIds, 'Danh sách nhân viên (staffIds)');
+    if (parsed.error) errors.staffIds = parsed.error;
+    else value.staffIds = parsed.value;
+  }
+
+  if (body.serviceIds !== undefined) {
+    const parsed = parseObjectIdArray(body.serviceIds, 'Danh sách dịch vụ (serviceIds)');
+    if (parsed.error) errors.serviceIds = parsed.error;
+    else value.serviceIds = parsed.value;
   }
 
   if (!isBlank(body.status)) {
@@ -135,16 +170,10 @@ const validateUpdateRoomPayload = (body = {}) => {
     }
   }
 
-  if (body.roomType !== undefined) {
-    if (typeof body.roomType !== 'string' || !ROOM_TYPES.includes(body.roomType.trim())) {
-      errors.roomType = `Loại phòng phải là một trong: ${ROOM_TYPES.join(', ')}`;
-    } else {
-      value.roomType = body.roomType.trim();
-    }
-  }
-
   if (body.allowedRole !== undefined) {
-    if (
+    if (body.allowedRole === null || body.allowedRole === '') {
+      value.allowedRole = null;
+    } else if (
       typeof body.allowedRole !== 'string' ||
       !ROOM_ALLOWED_ROLES.includes(body.allowedRole.trim())
     ) {
@@ -152,6 +181,18 @@ const validateUpdateRoomPayload = (body = {}) => {
     } else {
       value.allowedRole = body.allowedRole.trim();
     }
+  }
+
+  if (body.staffIds !== undefined) {
+    const parsed = parseObjectIdArray(body.staffIds, 'Danh sách nhân viên (staffIds)');
+    if (parsed.error) errors.staffIds = parsed.error;
+    else value.staffIds = parsed.value;
+  }
+
+  if (body.serviceIds !== undefined) {
+    const parsed = parseObjectIdArray(body.serviceIds, 'Danh sách dịch vụ (serviceIds)');
+    if (parsed.error) errors.serviceIds = parsed.error;
+    else value.serviceIds = parsed.value;
   }
 
   if (body.status !== undefined) {
@@ -189,7 +230,6 @@ const validateUpdateRoomStatusPayload = (body = {}) => {
 };
 
 module.exports = {
-  ROOM_TYPES,
   ROOM_ALLOWED_ROLES,
   ROOM_STATUSES,
   validateRoomIdParam,

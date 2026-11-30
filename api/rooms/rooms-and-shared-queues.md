@@ -1,12 +1,17 @@
 # Shared Room Queue (Subtask), Cage Grid Layout (2 Zones), Doctor Queue Workload & Overdue 30m
 
-## 1. Rooms (`/api/rooms`) — Dành cho Subtask
-- `GET /api/rooms?roomType=Grooming|Paraclinical&status=Active|Inactive&allowedRole=Groomer|Veterinarian&search=`
+## 1. Rooms (`/api/rooms`) — Dành cho Subtask (Đã bỏ `roomType`, dùng `staffIds` & `serviceIds`)
+- `GET /api/rooms?status=Active|Inactive&allowedRole=Groomer|Veterinarian&staffId=&serviceId=&search=`
   - Auth: `Admin`, `Receptionist`, `Veterinarian`, `Groomer`
-  - Response `200`: `{ message, data: Room[] }` (`code: "RM-XXXXXX"`, `name`, `roomType`, `allowedRole`, `status`)
-- `POST /api/rooms` (`Admin`): `{ name, roomType, allowedRole?, status? }` → `201` | `400` | `409` duplicate name
-- `PATCH /api/rooms/:id` (`Admin`): `{ name?, roomType?, allowedRole?, status? }` → `200` | `404` | `409`
+  - Response `200`: `{ message, data: Room[] }` (`code: "RM-XXXXXX"`, `name`, `allowedRole`, `staffIds` (populated), `serviceIds` (populated), `status`)
+- `GET /api/rooms/:id` (`Admin`, `Receptionist`, `Veterinarian`, `Groomer`): xem chi tiết 1 phòng kèm danh sách nhân sự & dịch vụ đã populate.
+- `POST /api/rooms` (`Admin`): `{ name, staffIds?: ObjectId[], serviceIds?: ObjectId[], allowedRole?: "Groomer"|"Veterinarian"|null, status? }` → `201` | `400` | `404` | `409` duplicate name
+- `PATCH /api/rooms/:id` (`Admin`): `{ name?, staffIds?, serviceIds?, allowedRole?, status? }` → `200` | `400` | `404` | `409`
 - `PATCH /api/rooms/:id/status` (`Admin`): `{ status: "Active" | "Inactive" }` → `200` | `409` nếu còn `SubtaskRequest` `Pending`/`InProgress`
+- Quy tắc mở rộng phòng:
+  - 2 phòng mặc định (`Grooming Room`, `Paraclinical Room`) có `staffIds: []` nên mở cho toàn bộ `Groomer`/`Veterinarian` (nếu không dùng chỉ cần tắt `Inactive`).
+  - Phòng mới tạo có truyền `staffIds` (> 0): **chỉ** nhân sự nằm trong `staffIds` mới thấy hàng đợi và nhận việc (`claim`) của phòng đó.
+  - Phòng có truyền `serviceIds` (> 0): khi Bác sĩ tạo Subtask với `serviceId` thuộc phòng đó (không cần truyền `roomId`), BE tự định tuyến thẳng vào phòng đó.
 
 ## 2. Service Default Room (`/api/services`)
 - `POST /api/services` & `PUT /api/services/:id` (`Admin`) accept optional `defaultRoomId` (ObjectId or `null`), auto-assigned for `Grooming`/`Paraclinical` if omitted.

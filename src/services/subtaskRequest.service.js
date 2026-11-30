@@ -8,7 +8,7 @@ const Room = require('../models/Room');
 const User = require('../models/User');
 const cloudinary = require('../config/cloudinary');
 const { resolveServiceRequiredRole } = require('./service.service');
-const { getDefaultRoomByType } = require('./room.service');
+const { canStaffAccessRoom, getDefaultRoomByRole } = require('./room.service');
 
 const SUBTASK_STAFF_ROLES = ['Veterinarian', 'Groomer'];
 const SUBTASK_CLOUDINARY_FOLDER = 'subtask-results';
@@ -20,7 +20,7 @@ const SUBTASK_POPULATE = [
   { path: 'requestedById', select: 'code fullName role' },
   { path: 'assignedStaffId', select: 'code fullName role' },
   { path: 'serviceId', select: 'code name category requiredRole defaultRoomId' },
-  { path: 'roomId', select: 'code name roomType allowedRole status' },
+  { path: 'roomId', select: 'code name allowedRole staffIds serviceIds status' },
   {
     path: 'appointmentServiceId',
     select: 'orderId serviceId sequenceNo status isEmergency',
@@ -146,7 +146,8 @@ const createSubtaskRequest = async (requesterId, payload) => {
     expectedRole = resolveServiceRequiredRole(requestedService);
   }
 
-  // Xác định phòng chuyên dụng: ưu tiên roomId truyền lên -> service.defaultRoomId -> phòng mặc định theo loại
+  // Xác định phòng chuyên dụng: ưu tiên roomId truyền lên -> phòng Active có gán serviceId trong room.serviceIds
+  // -> service.defaultRoomId -> phòng mặc định theo vai trò (Groomer / Veterinarian)
   let targetRoom = null;
   if (roomId) {
     targetRoom = await Room.findById(roomId).lean();
@@ -156,25 +157,51 @@ const createSubtaskRequest = async (requesterId, payload) => {
     if (targetRoom.status !== 'Active') {
       throw httpError(400, `Phòng "${targetRoom.name}" hiện không ở trạng thái hoạt động (Active)`);
     }
-    if (expectedRole && targetRoom.allowedRole !== expectedRole) {
-      throw httpError(
-        400,
-        `Dịch vụ "${requestedService.name}" yêu cầu vai trò ${expectedRole}, không khớp với phòng "${targetRoom.name}" (${targetRoom.allowedRole})`
-      );
+    if (requestedService) {
+      const roomServiceIds = Array.isArray(targetRoom.serviceIds)
+        ? targetRoom.serviceIds.map(String)
+        : [];
+      if (roomServiceIds.length > 0 && !roomServiceIds.includes(String(requestedService._id))) {
+        throw httpError(
+          400,
+          `Dịch vụ "${requestedService.name}" chưa được cấu hình cho phòng "${targetRoom.name}"`
+        );
+      }
+      if (
+        roomServiceIds.length === 0 &&
+        expectedRole &&
+        targetRoom.allowedRole &&
+        targetRoom.allowedRole !== expectedRole
+      ) {
+        throw httpError(
+          400,
+          `Dịch vụ "${requestedService.name}" yêu cầu vai trò ${expectedRole}, không khớp với phòng "${targetRoom.name}" (${targetRoom.allowedRole})`
+        );
+      }
     }
-  } else if (requestedService?.defaultRoomId) {
-    const svcRoom = await Room.findById(requestedService.defaultRoomId).lean();
-    if (svcRoom && svcRoom.status === 'Active') {
-      targetRoom = svcRoom;
+  } else if (requestedService) {
+    const mappedRoom = await Room.findOne({
+      serviceIds: requestedService._id,
+      status: 'Active',
+    })
+      .sort({ createdAt: 1 })
+      .lean();
+    if (mappedRoom) {
+      targetRoom = mappedRoom;
+    } else if (requestedService.defaultRoomId) {
+      const svcRoom = await Room.findById(requestedService.defaultRoomId).lean();
+      if (svcRoom && svcRoom.status === 'Active') {
+        targetRoom = svcRoom;
+      }
     }
   }
 
   if (!targetRoom) {
-    const inferredType =
+    const inferredRole =
       expectedRole === 'Groomer' || requestedService?.category === 'Grooming'
-        ? 'Grooming'
-        : 'Paraclinical';
-    targetRoom = await getDefaultRoomByType(inferredType);
+        ? 'Groomer'
+        : 'Veterinarian';
+    targetRoom = await getDefaultRoomByRole(inferredRole);
   }
 
   if (!targetRoom) {
@@ -225,12 +252,19 @@ const listRoomSubtasks = async (currentUser, { roomId, search, scope = 'room', s
       if (!targetRoom) {
         throw httpError(404, 'Không tìm thấy phòng chuyên dụng');
       }
-      if (targetRoom.allowedRole !== currentUser.role) {
+      if (!canStaffAccessRoom(targetRoom, currentUser)) {
         throw httpError(403, 'Bạn không có quyền xem hàng đợi của phòng chuyên dụng này');
       }
       allowedRoomIds = [targetRoom._id];
     } else {
-      const rooms = await Room.find({ allowedRole: currentUser.role, status: 'Active' })
+      const rooms = await Room.find({
+        status: 'Active',
+        $or: [
+          { staffIds: currentUser.id },
+          { staffIds: { $size: 0 }, allowedRole: currentUser.role },
+          { staffIds: { $size: 0 }, allowedRole: null },
+        ],
+      })
         .select('_id')
         .lean();
       allowedRoomIds = rooms.map((r) => r._id);
@@ -338,17 +372,17 @@ const claimSubtaskRequest = async (currentUser, subtaskId) => {
 
   const subtask = await SubtaskRequest.findById(subtaskId)
     .select('roomId status assignedStaffId')
-    .populate('roomId', 'name roomType allowedRole status')
+    .populate('roomId', 'name allowedRole staffIds status')
     .lean();
 
   if (!subtask) {
     throw httpError(404, 'Không tìm thấy yêu cầu cận lâm sàng / dịch vụ phụ');
   }
 
-  if (subtask.roomId && subtask.roomId.allowedRole !== staff.role) {
+  if (subtask.roomId && !canStaffAccessRoom(subtask.roomId, staff)) {
     throw httpError(
       403,
-      `Chỉ nhân sự có vai trò ${subtask.roomId.allowedRole} mới được nhận công việc trong phòng "${subtask.roomId.name}"`
+      `Bạn không thuộc danh sách nhân sự được phép nhận công việc trong phòng "${subtask.roomId.name}"`
     );
   }
 

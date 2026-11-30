@@ -115,15 +115,21 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
   let extraLabRoomId;
   let activeSubtaskId;
 
-  test('1. Admin tạo phòng chuyên dụng (tự sinh mã RM-XXXXXX), chặn trùng tên (409) và gán defaultRoomId cho Service', async () => {
+  test('1. Admin tạo phòng mở rộng không cần roomType, gán danh sách nhân sự (staffIds) & dịch vụ (serviceIds), chặn trùng tên (409)', async () => {
     const createRes = await request(app)
       .post('/api/rooms')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'Phòng Xét Nghiệm VIP', roomType: 'Paraclinical' });
+      .send({
+        name: 'Phòng Xét Nghiệm VIP',
+        allowedRole: 'Veterinarian',
+        staffIds: [String(vetFree._id), String(vetInExam._id)],
+      });
 
     expect(createRes.status).toBe(201);
     expect(createRes.body.data.code).toMatch(/^RM-[A-Z2-9]{6}$/);
+    expect(createRes.body.data.roomType).toBeUndefined();
     expect(createRes.body.data.allowedRole).toBe('Veterinarian');
+    expect(createRes.body.data.staffIds).toHaveLength(2);
     expect(createRes.body.data.status).toBe('Active');
     extraLabRoomId = createRes.body.data._id;
 
@@ -131,15 +137,22 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
     const dupRes = await request(app)
       .post('/api/rooms')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'phòng xét nghiệm vip', roomType: 'Paraclinical' });
+      .send({ name: 'phòng xét nghiệm vip' });
     expect(dupRes.status).toBe(409);
 
     // Receptionist không được tạo phòng -> 403
     const forbiddenRes = await request(app)
       .post('/api/rooms')
       .set('Authorization', `Bearer ${recepToken}`)
-      .send({ name: 'Phòng Trái Phép', roomType: 'Paraclinical' });
+      .send({ name: 'Phòng Trái Phép' });
     expect(forbiddenRes.status).toBe(403);
+
+    // Không cho gán nhân sự không phải Veterinarian/Groomer (vd Receptionist) vào phòng -> 400
+    const badStaffRoom = await request(app)
+      .post('/api/rooms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Phòng Sai Nhân Sự', staffIds: [String(recepUser._id)] });
+    expect(badStaffRoom.status).toBe(400);
 
     // Admin tạo dịch vụ Paraclinical kèm defaultRoomId hợp lệ -> 201
     const svcRes = await request(app)
@@ -154,8 +167,26 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
       });
     expect(svcRes.status).toBe(201);
     expect(String(svcRes.body.service.defaultRoomId)).toBe(String(extraLabRoomId));
+    const vipLabServiceId = svcRes.body.service._id;
 
-    // Admin tạo dịch vụ Grooming nhưng truyền phòng Paraclinical (allowedRole=Veterinarian) -> 400
+    // Gán danh sách dịch vụ serviceIds trực tiếp vào phòng qua PATCH /api/rooms/:id
+    const patchRoomRes = await request(app)
+      .patch(`/api/rooms/${extraLabRoomId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ serviceIds: [String(vipLabServiceId)] });
+    expect(patchRoomRes.status).toBe(200);
+    expect(patchRoomRes.body.data.serviceIds).toHaveLength(1);
+    expect(String(patchRoomRes.body.data.serviceIds[0]._id)).toBe(String(vipLabServiceId));
+
+    // Xem chi tiết phòng GET /api/rooms/:id -> populate đủ staffIds & serviceIds
+    const detailRes = await request(app)
+      .get(`/api/rooms/${extraLabRoomId}`)
+      .set('Authorization', `Bearer ${vetFreeToken}`);
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.data.staffIds).toHaveLength(2);
+    expect(detailRes.body.data.serviceIds).toHaveLength(1);
+
+    // Admin tạo dịch vụ Grooming nhưng truyền phòng có allowedRole=Veterinarian -> 400
     const badSvcRoom = await request(app)
       .post('/api/services')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -168,15 +199,16 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
       });
     expect(badSvcRoom.status).toBe(400);
 
-    // Danh sách phòng cho nội bộ xem
+    // Lọc danh sách phòng theo staffId và serviceId
     const listRes = await request(app)
-      .get('/api/rooms?roomType=Paraclinical&status=Active')
+      .get(`/api/rooms?staffId=${vetFree._id}&serviceId=${vipLabServiceId}&status=Active`)
       .set('Authorization', `Bearer ${vetFreeToken}`);
     expect(listRes.status).toBe(200);
-    expect(listRes.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(listRes.body.data).toHaveLength(1);
+    expect(String(listRes.body.data[0]._id)).toBe(String(extraLabRoomId));
   });
 
-  test('2. Chặn chuyển phòng sang Inactive (409) khi còn Subtask Pending/InProgress, cho phép tắt khi đã hoàn tất', async () => {
+  test('2. Phân quyền theo staffIds của phòng (chỉ nhân sự trong phòng được xem & claim), tự định tuyến theo serviceIds và chặn tắt phòng còn việc (409)', async () => {
     const ord = await AppointmentOrder.create({
       code: 'APT-RM0001',
       petId: pet1._id,
@@ -205,6 +237,26 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
       });
     expect(createSubRes.status).toBe(201);
     activeSubtaskId = createSubRes.body.data._id;
+
+    // vetBusy cũng là Veterinarian nhưng KHÔNG thuộc staffIds của extraLabRoomId -> bị chặn 403 khi xem & claim
+    const vetBusyToken = signToken(vetBusy);
+    const deniedQueue = await request(app)
+      .get(`/api/subtask-requests/room-queue?roomId=${extraLabRoomId}`)
+      .set('Authorization', `Bearer ${vetBusyToken}`);
+    expect(deniedQueue.status).toBe(403);
+
+    const deniedClaim = await request(app)
+      .post(`/api/subtask-requests/${activeSubtaskId}/claim`)
+      .set('Authorization', `Bearer ${vetBusyToken}`);
+    expect(deniedClaim.status).toBe(403);
+
+    // vetInExam nằm trong staffIds của phòng -> thấy trong hàng đợi và claim thành công (200)
+    const vetInExamToken = signToken(vetInExam);
+    const allowedQueue = await request(app)
+      .get(`/api/subtask-requests/room-queue?roomId=${extraLabRoomId}`)
+      .set('Authorization', `Bearer ${vetInExamToken}`);
+    expect(allowedQueue.status).toBe(200);
+    expect(allowedQueue.body.data.some((s) => String(s._id) === String(activeSubtaskId))).toBe(true);
 
     // Phòng còn Subtask Pending -> chặn tắt sang Inactive (409)
     const blockedRes = await request(app)

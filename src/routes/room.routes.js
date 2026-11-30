@@ -12,6 +12,11 @@ router.get(
   authorize('Admin', 'Receptionist', 'Veterinarian', 'Groomer'),
   roomController.listRooms
 );
+router.get(
+  '/:id',
+  authorize('Admin', 'Receptionist', 'Veterinarian', 'Groomer'),
+  roomController.getRoomById
+);
 
 // Chỉ Admin được tạo, sửa và bật/tắt trạng thái phòng
 router.post('/', authorize('Admin'), roomController.createRoom);

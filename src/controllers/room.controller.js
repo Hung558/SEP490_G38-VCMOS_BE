@@ -33,6 +33,22 @@ const listRooms = async (req, res) => {
   }
 };
 
+const getRoomById = async (req, res) => {
+  try {
+    const idCheck = validateRoomIdParam(req.params.id);
+    if (!idCheck.isValid) {
+      return res.status(400).json({ message: 'ID phòng không hợp lệ', errors: idCheck.errors });
+    }
+    const data = await roomService.getRoomById(idCheck.value);
+    return res.status(200).json({
+      message: 'Lấy chi tiết phòng chuyên dụng thành công',
+      data,
+    });
+  } catch (err) {
+    return handleError(res, err);
+  }
+};
+
 const createRoom = async (req, res) => {
   try {
     const check = validateCreateRoomPayload(req.body);
@@ -91,6 +107,7 @@ const updateRoomStatus = async (req, res) => {
 
 module.exports = {
   listRooms,
+  getRoomById,
   createRoom,
   updateRoom,
   updateRoomStatus,

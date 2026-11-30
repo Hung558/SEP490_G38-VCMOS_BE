@@ -150,21 +150,18 @@ beforeAll(async () => {
     {
       code: 'RM-LAB001',
       name: 'Paraclinical Room',
-      roomType: 'Paraclinical',
       allowedRole: 'Veterinarian',
       status: 'Active',
     },
     {
       code: 'RM-SPA001',
       name: 'Grooming Room',
-      roomType: 'Grooming',
       allowedRole: 'Groomer',
       status: 'Active',
     },
     {
       code: 'RM-OFF001',
       name: 'Phòng X-Quang Bảo Trì',
-      roomType: 'Paraclinical',
       allowedRole: 'Veterinarian',
       status: 'Inactive',
     },

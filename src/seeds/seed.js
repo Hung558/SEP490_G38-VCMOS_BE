@@ -62,8 +62,8 @@ const seed = async () => {
 
   const Room = mongoose.models.Room;
   const [groomingRoom, paraclinicalRoom] = await Room.create([
-    { code: 'RM-000001', name: 'Grooming Room', roomType: 'Grooming', allowedRole: 'Groomer', status: 'Active' },
-    { code: 'RM-000002', name: 'Paraclinical Room', roomType: 'Paraclinical', allowedRole: 'Veterinarian', status: 'Active' },
+    { code: 'RM-000001', name: 'Grooming Room', allowedRole: 'Groomer', staffIds: [], serviceIds: [], status: 'Active' },
+    { code: 'RM-000002', name: 'Paraclinical Room', allowedRole: 'Veterinarian', staffIds: [], serviceIds: [], status: 'Active' },
   ]);
 
   const service = await Service.create({

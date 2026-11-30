@@ -95,7 +95,7 @@ const resolveServiceDefaultRoomId = async ({ defaultRoomId, category, effectiveR
     if (room.status !== 'Active') {
       throw httpError(400, `Phòng "${room.name}" hiện không ở trạng thái hoạt động (Active)`);
     }
-    if (effectiveRole && room.allowedRole !== effectiveRole) {
+    if (effectiveRole && room.allowedRole && room.allowedRole !== effectiveRole) {
       throw httpError(
         400,
         `Phòng "${room.name}" dành cho vai trò ${room.allowedRole}, không khớp với vai trò dịch vụ (${effectiveRole})`
