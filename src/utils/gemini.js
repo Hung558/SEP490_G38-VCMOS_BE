@@ -9,6 +9,12 @@ const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
 
 const VALID_URGENCIES = ['Routine', 'Monitor', 'Urgent'];
 
+const URGENCY_LABELS_VI = {
+  Urgent: 'Khẩn cấp',
+  Monitor: 'Cần theo dõi',
+  Routine: 'Thông thường',
+};
+
 const SYMPTOM_LABELS_VI = {
   lethargy: 'Ủ rũ / Mệt mỏi (Lethargy)',
   vomiting: 'Nôn mửa (Vomiting)',
@@ -346,8 +352,10 @@ const parseAndNormalizeAiJson = (
   const formattedSymptomsText =
     symptoms.length > 0 ? symptoms.map(formatSymptomForPrompt).join(', ') : 'Không chọn thẻ sẵn';
 
+  const urgencyLabelVi = URGENCY_LABELS_VI[urgency] || urgency;
+
   // Bản nháp ghi chú đặt lịch để FE copy thẳng sang AppointmentOrder.note (UC-14 Flow 6a)
-  const bookingNoteDraft = `[Sàng lọc AI - Mức độ: ${urgency}] Triệu chứng: ${formattedSymptomsText}. Mô tả: ${String(description).trim()} | Ghi chú tham khảo: ${summary}`.slice(
+  const bookingNoteDraft = `[Sàng lọc AI - Mức độ: ${urgencyLabelVi}] Triệu chứng: ${formattedSymptomsText}. Mô tả: ${String(description).trim()} | Ghi chú tham khảo: ${summary}`.slice(
     0,
     500
   );
