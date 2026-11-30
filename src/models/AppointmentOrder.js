@@ -30,6 +30,7 @@ const appointmentOrderSchema = new mongoose.Schema(
       default: 'Booked',
     },
     checkedInAt: { type: Date, default: null },
+    endedAt: { type: Date, default: null }, // Thời điểm đơn chuyển sang Done
     cancelReason: { type: String, default: null },
     cancelledAt: { type: Date, default: null },
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
