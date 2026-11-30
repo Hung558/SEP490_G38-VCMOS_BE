@@ -119,7 +119,7 @@ const getPetById = async (ownerId, petId, role = 'PetOwner') => {
 };
 
 /**
- * Lấy lịch sử ghi chú đặt lịch (note) và phiếu kê khai ban đầu (intake) của thú cưng
+ * Lấy lịch sử ghi chú đặt lịch/tiếp nhận (note) của thú cưng
  * từ các đơn khám chưa bị hủy, sắp xếp mới nhất trước để bác sĩ/lễ tân theo dõi trên hồ sơ thú cưng.
  */
 const getPetAppointmentNotes = async (petId) => {
@@ -127,7 +127,7 @@ const getPetAppointmentNotes = async (petId) => {
     petId,
     derivedStatus: { $ne: 'Cancelled' },
   })
-    .select('code date slotStart isOnline derivedStatus note intake checkedInAt createdAt')
+    .select('code date slotStart isOnline derivedStatus note checkedInAt createdAt')
     .sort({ date: -1, createdAt: -1 })
     .lean();
 };

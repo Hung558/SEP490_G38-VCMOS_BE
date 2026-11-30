@@ -23,7 +23,7 @@ const DEFAULT_ONLY_FIELDS = [
 ];
 
 // Các trường của lịch hẹn không được truyền vào khi đặt lịch (dùng giá trị mặc định / sinh tự động)
-const BOOKING_ORDER_DEFAULT_ONLY_FIELDS = ['code', 'isOnline', 'derivedStatus', 'checkedInAt', 'slotEnd', 'intake'];
+const BOOKING_ORDER_DEFAULT_ONLY_FIELDS = ['code', 'isOnline', 'derivedStatus', 'checkedInAt', 'slotEnd'];
 
 // Mỗi dịch vụ trong lịch đặt: ngoài các trường mặc định (kể cả preferredStaffId, assignedStaffId),
 // orderId và giờ dự kiến cũng không được truyền khi đặt online (BE tự tính từ slotStart + defaultDuration)

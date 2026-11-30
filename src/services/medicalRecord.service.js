@@ -16,14 +16,11 @@ const httpError = (statusCode, message, errors) => {
 };
 
 /**
- * Trích xuất nguyên văn ghi chú tiếp nhận / triệu chứng ban đầu từ AppointmentOrder
+ * Trích xuất nguyên văn ghi chú đơn khám (note) từ AppointmentOrder
  * để tự động điền vào mục S (Subjective) của bệnh án và khóa chỉ đọc đối với bác sĩ.
  */
-const extractIntakeSubjectiveNote = (order) => {
+const extractOrderSubjectiveNote = (order) => {
   if (!order) return '';
-  const intakeSymptoms =
-    typeof order.intake?.symptoms === 'string' ? order.intake.symptoms.trim() : '';
-  if (intakeSymptoms) return intakeSymptoms;
   return typeof order.note === 'string' ? order.note.trim() : '';
 };
 
@@ -187,21 +184,21 @@ const startMedicalConsultation = async (staffId, appointmentServiceId) => {
     $set: { derivedStatus: 'InProgress' },
   });
 
-  // Tạo sẵn bản nháp (Draft) MedicalRecord nếu chưa tồn tại và tự động copy ghi chú tiếp nhận vào chữ S
-  const intakeSubjectiveNote = extractIntakeSubjectiveNote(order);
+  // Tạo sẵn bản nháp (Draft) MedicalRecord nếu chưa tồn tại và tự động copy ghi chú đơn khám vào chữ S
+  const orderSubjectiveNote = extractOrderSubjectiveNote(order);
   let medicalRecord = await MedicalRecord.findOne({ appointmentServiceId }).lean();
   if (!medicalRecord) {
     const created = await MedicalRecord.create({
       appointmentServiceId,
       petId: order.petId,
-      subjectiveNote: intakeSubjectiveNote,
+      subjectiveNote: orderSubjectiveNote,
       status: 'Draft',
     });
     medicalRecord = created.toObject();
-  } else if (isBlank(medicalRecord.subjectiveNote) && intakeSubjectiveNote) {
+  } else if (isBlank(medicalRecord.subjectiveNote) && orderSubjectiveNote) {
     medicalRecord = await MedicalRecord.findByIdAndUpdate(
       medicalRecord._id,
-      { $set: { subjectiveNote: intakeSubjectiveNote } },
+      { $set: { subjectiveNote: orderSubjectiveNote } },
       { returnDocument: 'after' }
     ).lean();
   }
@@ -277,7 +274,7 @@ const saveDraftMedicalRecord = async (staffId, appointmentServiceId, payload) =>
 
   // Khóa chữ S (subjectiveNote): chỉ tự động điền khi chưa có bản nháp, không cho phép ghi đè khi cập nhật
   if (!existingRecord) {
-    updateFields.subjectiveNote = extractIntakeSubjectiveNote(order);
+    updateFields.subjectiveNote = extractOrderSubjectiveNote(order);
   }
   if (payload.objectiveNote !== undefined) updateFields.objectiveNote = payload.objectiveNote;
   if (payload.assessment !== undefined) updateFields.assessment = payload.assessment;
@@ -347,7 +344,7 @@ const completeMedicalConsultation = async (staffId, appointmentServiceId, payloa
   // Gộp dữ liệu gửi lên lần cuối với bản nháp đã lưu (riêng chữ S luôn giữ nguyên từ bản nháp / đơn hẹn, không cho sửa đè)
   const finalSubjective = existingRecord
     ? existingRecord.subjectiveNote || ''
-    : extractIntakeSubjectiveNote(order);
+    : extractOrderSubjectiveNote(order);
   const finalObjective =
     payload.objectiveNote !== undefined ? payload.objectiveNote : existingRecord?.objectiveNote;
   const finalAssessment =
@@ -478,7 +475,7 @@ const getMedicalRecordByServiceId = async (currentUser, appointmentServiceId) =>
       populate: [
         { path: 'serviceId', select: 'code name category basePrice' },
         { path: 'assignedStaffId', select: 'code fullName role' },
-        { path: 'orderId', select: 'code date derivedStatus ownerId note intake' },
+        { path: 'orderId', select: 'code date derivedStatus ownerId note' },
       ],
     })
     .lean();
@@ -519,7 +516,7 @@ const getMedicalHistoryByPetId = async (currentUser, petId) => {
       populate: [
         { path: 'serviceId', select: 'code name category' },
         { path: 'assignedStaffId', select: 'code fullName role' },
-        { path: 'orderId', select: 'code date derivedStatus note intake' },
+        { path: 'orderId', select: 'code date derivedStatus note' },
       ],
     })
     .sort({ createdAt: -1 })

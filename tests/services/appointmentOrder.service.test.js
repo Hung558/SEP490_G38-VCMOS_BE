@@ -887,12 +887,12 @@ describe('listAllAppointments', () => {
       expect(populateOwner).toHaveBeenCalledWith('ownerId', 'fullName phone');
     });
 
-    it('sorts by date then createdAt, newest first', async () => {
+    it('sorts by createdAt then _id, newest first', async () => {
       const { sort } = setup();
 
       await service.listAllAppointments({});
 
-      expect(sort).toHaveBeenCalledWith({ date: -1, createdAt: -1 });
+      expect(sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
     });
   });
 
@@ -1287,27 +1287,20 @@ describe('checkInAppointment', () => {
     });
   });
 
-  describe('with receptionist intake assessment', () => {
-    it('stores intake symptoms, initialCondition, recordedBy, and recordedAt in $set', async () => {
+  describe('with receptionist note update', () => {
+    it('stores receptionist note in $set during check-in', async () => {
       AppointmentOrder.findById.mockReset();
       const staffId = '64f100000000000000000099';
       const checked = {
         _id: APPOINTMENT_ID,
         derivedStatus: 'CheckedIn',
-        intake: {
-          symptoms: 'Bỏ ăn 2 ngày',
-          initialCondition: 'Hơi mệt, nhiệt độ bình thường',
-          recordedBy: staffId,
-        },
+        note: 'Bỏ ăn 2 ngày, hơi mệt',
       };
       mockFindOneAndUpdate(checked);
 
       const result = await service.checkInAppointment(APPOINTMENT_ID, {
         staffId,
-        intake: {
-          symptoms: 'Bỏ ăn 2 ngày',
-          initialCondition: 'Hơi mệt, nhiệt độ bình thường',
-        },
+        note: 'Bỏ ăn 2 ngày, hơi mệt',
       });
 
       expect(AppointmentOrder.findOneAndUpdate).toHaveBeenCalledWith(
@@ -1316,12 +1309,7 @@ describe('checkInAppointment', () => {
           $set: {
             derivedStatus: 'CheckedIn',
             checkedInAt: expect.any(Date),
-            intake: {
-              symptoms: 'Bỏ ăn 2 ngày',
-              initialCondition: 'Hơi mệt, nhiệt độ bình thường',
-              recordedBy: staffId,
-              recordedAt: expect.any(Date),
-            },
+            note: 'Bỏ ăn 2 ngày, hơi mệt',
           },
         },
         { new: true }

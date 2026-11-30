@@ -103,7 +103,7 @@ const createWalkInPet = async (ownerId, petInfo, session = null) => {
  * Tạo đơn lịch hẹn Walk-in ở trạng thái CheckedIn ngay lập tức theo UC-19 & BR-06
  */
 const createWalkInAppointmentOrder = async (
-  { petId, ownerId, date, note, intake, recordedBy },
+  { petId, ownerId, date, note },
   session = null
 ) => {
   const checkedInAt = new Date();
@@ -117,15 +117,6 @@ const createWalkInAppointmentOrder = async (
     derivedStatus: 'CheckedIn',
     checkedInAt,
   };
-
-  if (intake) {
-    orderPayload.intake = {
-      symptoms: intake.symptoms,
-      initialCondition: intake.initialCondition,
-      recordedBy: recordedBy || null,
-      recordedAt: checkedInAt,
-    };
-  }
 
   for (let attempt = 1; attempt <= MAX_CODE_RETRIES; attempt++) {
     try {
@@ -194,7 +185,6 @@ const createWalkInBooking = async (receptionistId, payload) => {
     petInfo,
     date,
     note,
-    intake,
     services,
     cageId,
     requiresIsolation = false,
@@ -366,8 +356,6 @@ const createWalkInBooking = async (receptionistId, payload) => {
           ownerId: txCustomer._id,
           date,
           note,
-          intake,
-          recordedBy: receptionistId,
         },
         session
       );
