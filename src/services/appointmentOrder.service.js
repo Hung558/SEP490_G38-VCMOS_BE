@@ -1068,11 +1068,88 @@ const cancelAppointment = async (id, { userId, role, reason } = {}) => {
   return updatedOrder;
 };
 
+/**
+ * Lễ tân đổi thời gian hẹn (date, slotStart, slotEnd) của lịch hẹn đang ở trạng thái 'Booked'.
+ * Trạng thái được kiểm tra và cập nhật trong cùng một thao tác atomic (như check-in),
+ * nên không thể đổi lịch nếu đơn vừa được check-in/hủy ở request khác.
+ * Khi đổi sang NGÀY khác: chống trùng lịch cùng thú cưng và chọn lại chuồng giữ chỗ cho ngày mới
+ * (chuồng giữ chỗ cũ chỉ có hiệu lực cho ngày hẹn cũ).
+ * Đồng thời cập nhật scheduledStart/scheduledEnd của các AppointmentService còn 'Booked' theo slot mới.
+ */
+const rescheduleAppointment = async (id, { date, slotStart = null, slotEnd = null } = {}) => {
+  const order = await AppointmentOrder.findById(id).select('derivedStatus petId date').lean();
+  if (!order) {
+    throw createError(404, 'Không tìm thấy lịch hẹn');
+  }
+  if (order.derivedStatus !== 'Booked') {
+    throw createError(409, `Chỉ có thể đổi lịch hẹn đang ở trạng thái "Booked" (hiện tại: "${order.derivedStatus}")`);
+  }
+
+  const updateFields = { date, slotStart, slotEnd };
+
+  if (order.date !== date) {
+    const duplicated = await AppointmentOrder.exists({
+      _id: { $ne: id },
+      petId: order.petId,
+      date,
+      derivedStatus: { $nin: ['Cancelled', 'Done'] },
+    });
+    if (duplicated) {
+      throw createError(409, 'Thú cưng này đã có lịch hẹn trong ngày đã chọn');
+    }
+
+    const petWeight = await loadPetWeight(order.petId);
+    updateFields.reservedCageId = (await findAvailableReservedCageId({ date, petWeight })) || null;
+  }
+
+  // Đơn và các dịch vụ con được ghi trong cùng một transaction (nếu môi trường hỗ trợ),
+  // để scheduledStart/scheduledEnd không bao giờ lệch với slotStart/slotEnd của đơn.
+  const updated = await runWithTransaction(async (session) => {
+    const updateOpts = session ? { new: true, session } : { new: true };
+
+    const doc = await AppointmentOrder.findOneAndUpdate(
+      { _id: id, derivedStatus: 'Booked' },
+      { $set: updateFields },
+      updateOpts
+    ).lean();
+
+    if (!doc) {
+      // Trạng thái đã đổi giữa lúc đọc và lúc ghi (đã check-in / hủy / quá hạn)
+      const existingQuery = AppointmentOrder.findById(id).select('derivedStatus');
+      const existing =
+        session && existingQuery && typeof existingQuery.session === 'function'
+          ? await existingQuery.session(session).lean()
+          : await existingQuery.lean();
+      if (!existing) {
+        throw createError(404, 'Không tìm thấy lịch hẹn');
+      }
+      throw createError(
+        409,
+        `Chỉ có thể đổi lịch hẹn đang ở trạng thái "Booked" (hiện tại: "${existing.derivedStatus}")`
+      );
+    }
+
+    // Đồng bộ giờ dự kiến sang các dịch vụ chưa bắt đầu của đơn (dịch vụ Cancelled/Done... giữ nguyên lịch sử).
+    // slotStart/slotEnd = null sẽ xóa luôn scheduledStart/scheduledEnd.
+    await AppointmentService.updateMany(
+      { orderId: id, status: 'Booked' },
+      { $set: { scheduledStart: slotStart, scheduledEnd: slotEnd } },
+      session ? { session } : undefined
+    );
+
+    return doc;
+  });
+
+  const [enriched] = await enrichOrdersWithCageAndServices([updated]);
+  return enriched || updated;
+};
+
 module.exports = {
   createOnlineAppointment,
   listMyOnlineAppointments,
   getMyOnlineAppointment,
   listAllAppointments,
   checkInAppointment,
+  rescheduleAppointment,
   cancelAppointment,
 };

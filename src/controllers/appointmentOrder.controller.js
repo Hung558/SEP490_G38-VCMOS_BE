@@ -11,6 +11,7 @@ const {
   validateAppointmentId,
   validateCancelAppointment,
   validateCheckInAppointment,
+  validateRescheduleAppointment,
 } = require('../validators/appointmentOrder.validator');
 
 const handleError = (res, err) => {
@@ -97,6 +98,21 @@ const checkInBooking = async (req, res) => {
   }
 };
 
+const rescheduleBooking = async (req, res) => {
+  const { errors: idErrors, value: id } = validateAppointmentId(req.params);
+  if (idErrors.length) return sendValidationError(res, idErrors);
+
+  const { errors: bodyErrors, value } = validateRescheduleAppointment(req.body);
+  if (bodyErrors.length) return sendValidationError(res, bodyErrors);
+
+  try {
+    const appointment = await appointmentService.rescheduleAppointment(id, value);
+    return res.json({ message: 'Đổi lịch hẹn thành công', data: appointment });
+  } catch (err) {
+    return handleError(res, err);
+  }
+};
+
 const cancelBooking = async (req, res) => {
   const { errors: idErrors, value: id } = validateAppointmentId(req.params);
   if (idErrors.length) return sendValidationError(res, idErrors);
@@ -147,6 +163,7 @@ module.exports = {
   getMyOnlineBookingById,
   listAllBooking,
   checkInBooking,
+  rescheduleBooking,
   cancelBooking,
   triggerFlagOverdue,
 };
