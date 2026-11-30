@@ -495,7 +495,7 @@ const getMyOnlineAppointment = async (ownerId, id) => {
 
 /**
  * List all appointment orders (staff view, any owner, online and walk-in).
- * Supports optional filters and pagination; newest date first.
+ * Supports optional filters and pagination; newest created first (createdAt desc).
  */
 const listAllAppointments = async ({
   status,
@@ -528,7 +528,7 @@ const listAllAppointments = async ({
     AppointmentOrder.find(filter)
       .populate('petId', 'name')
       .populate('ownerId', 'fullName phone')
-      .sort({ date: -1, createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 }) // _id làm tie-breaker để phân trang ổn định
       .skip(skip)
       .limit(limit)
       .lean(),

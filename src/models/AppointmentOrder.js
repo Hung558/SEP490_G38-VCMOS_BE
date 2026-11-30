@@ -42,5 +42,6 @@ appointmentOrderSchema.index({ petId: 1, date: 1 });
 appointmentOrderSchema.index({ ownerId: 1, date: 1 });
 appointmentOrderSchema.index({ date: 1, derivedStatus: 1 });
 appointmentOrderSchema.index({ date: 1, reservedCageId: 1 });
+appointmentOrderSchema.index({ createdAt: -1 }); // Danh sách lịch hẹn cho nhân viên: mới tạo nhất trước
 
 module.exports = mongoose.model('AppointmentOrder', appointmentOrderSchema, 'appointment_orders');

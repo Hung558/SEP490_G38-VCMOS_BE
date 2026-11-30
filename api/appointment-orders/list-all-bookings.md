@@ -1,6 +1,6 @@
 # API Documentation: List All Bookings
 
-Get a paginated list of all appointment orders (online and walk-in, any owner). Intended for staff. Results are sorted by appointment date, newest first.
+Get a paginated list of all appointment orders (online and walk-in, any owner). Intended for staff. Results are sorted by creation time (`createdAt`), newest first.
 
 ## Endpoint
 
