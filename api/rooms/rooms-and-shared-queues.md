@@ -26,8 +26,8 @@
 *(Dịch vụ Spa/Grooming chính giữ nguyên luồng đặt lịch, check-in, walk-in và phân công nhân sự cũ; không dùng Shared Room Queue.)*
 
 ## 4. Cage Grid Layout (`/api/cages`) — 2 Khu (`holding`, `inpatient`)
-- `POST /api/cages` (`Admin`): `{ label, size, zone, gridRow, gridCol, maxWeightKg?, isIsolated? }` → `201` | `409` trùng `label` hoặc `(zone, isIsolated, gridRow, gridCol)`.
-- `PATCH /api/cages/:id` (`Admin`): chặn `409` sửa cấu trúc/tọa độ khi `status === 'Occupied'`.
+- `POST /api/cages` (`Admin`): `{ label, size, zone, gridRow, gridCol, maxWeightKg?, isIsolated? }` → `201` (luôn tự set `status: "Available"`, chặn `400` nếu cố gửi `status` khác `Available`) | `409` trùng `label` hoặc `(zone, isIsolated, gridRow, gridCol)`.
+- `PATCH /api/cages/:id` (`Admin`): chặn `400` nếu gửi `status` (không cho sửa thủ công `Available`/`Occupied`; hệ thống tự đổi khi gán/trả chuồng); chặn `409` sửa cấu trúc/tọa độ khi `status === 'Occupied'`.
 - `DELETE /api/cages/:id` (`Admin`): xóa mềm (`status: 'Deleted'`, `deletedAt`) — bảo toàn lịch sử kiểm toán (`BR-22`), nhả nhãn & tọa độ lưới để tái sử dụng, ẩn khỏi danh sách/layout và tự gỡ `reservedCageId` khỏi đơn `Booked`; chặn `409` nếu đang `Occupied` hoặc còn lưu giữ/nội trú mở.
 - `GET /api/cages/layout` (`Admin`, `Receptionist`, `Veterinarian`, `Groomer`):
   - Response `200`: `{ success: true, data: { totalCages, zones: { holding, inpatient }, cages } }`

@@ -163,6 +163,27 @@ describe('Cage API — Sơ đồ chuồng theo tọa độ lưới (zone, isIsol
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ zone: 'InpatientWard' });
     expect(blockedZone.status).toBe(409);
+
+    // Chặn Admin tự sửa thủ công status của chuồng đang có thú cưng (Occupied -> Available) -> 400
+    const blockedStatusFlip = await request(app)
+      .patch(`/api/cages/${busyCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'Available' });
+    expect(blockedStatusFlip.status).toBe(400);
+
+    // Chặn tạo chuồng mới với status = 'Occupied' -> 400
+    const blockedCreateOccupied = await request(app)
+      .post('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        label: 'C-BAD-OCC',
+        size: 'M',
+        zone: 'Holding',
+        gridRow: 4,
+        gridCol: 4,
+        status: 'Occupied',
+      });
+    expect(blockedCreateOccupied.status).toBe(400);
   });
 
   it('GET /api/cages/layout trả về đúng 2 khu (holding, inpatient), trong mỗi khu tách riêng tiểu khu normal & isolated kèm maxRow/maxCol và activeAssignment', async () => {

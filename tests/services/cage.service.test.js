@@ -69,7 +69,7 @@ describe('createCage', () => {
     const result = await cageService.createCage(data);
 
     expect(Cage.create).toHaveBeenCalledTimes(1);
-    expect(Cage.create).toHaveBeenCalledWith(data);
+    expect(Cage.create).toHaveBeenCalledWith({ ...data, status: 'Available' });
     expect(result).toBe(created);
   });
 
@@ -231,11 +231,19 @@ describe('updateCage', () => {
     );
   });
 
+  it('throws 400 when attempting to manually update status', async () => {
+    await expectServiceError(
+      cageService.updateCage(CAGE_ID, { status: 'Available' }),
+      400,
+      'Không được phép cập nhật thủ công trạng thái chuồng; hệ thống tự động đổi Available/Occupied khi gán hoặc trả chuồng'
+    );
+  });
+
   it('throws a 404 ServiceError when the cage does not exist', async () => {
     Cage.findOneAndUpdate.mockResolvedValue(null);
 
     await expectServiceError(
-      cageService.updateCage(CAGE_ID, { status: 'Occupied' }),
+      cageService.updateCage(CAGE_ID, { label: 'A-404' }),
       404,
       'Không tìm thấy chuồng'
     );

@@ -30,10 +30,11 @@ const handleError = (err) => {
 
 /**
  * Create a cage.
+ * Luôn ép status = 'Available' ở tầng server để không bao giờ tạo chuồng ở trạng thái Occupied/Deleted thủ công.
  */
 async function createCage(data) {
   try {
-    return await Cage.create(data);
+    return await Cage.create({ ...data, status: 'Available' });
   } catch (err) {
     handleError(err);
   }
@@ -198,6 +199,13 @@ async function getCageById(id) {
  *   cập nhật nguyên tử với điều kiện status = 'Available' để chặn sửa chuồng đang có thú cưng (409).
  */
 async function updateCage(id, data) {
+  if (data && data.status !== undefined) {
+    throw new ServiceError(
+      'Không được phép cập nhật thủ công trạng thái chuồng; hệ thống tự động đổi Available/Occupied khi gán hoặc trả chuồng',
+      400
+    );
+  }
+
   const modifiesStructure = STRUCTURAL_CAGE_FIELDS.some((field) => data[field] !== undefined);
 
   try {
