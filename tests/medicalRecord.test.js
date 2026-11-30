@@ -341,7 +341,6 @@ describe('MedicalRecord Workflow (/api/medical-records)', () => {
       const labRoom = await Room.create({
         code: 'RM-MED001',
         name: 'Paraclinical Room MED',
-        roomType: 'Paraclinical',
         allowedRole: 'Veterinarian',
         status: 'Active',
       });

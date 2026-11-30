@@ -168,7 +168,6 @@ beforeAll(async () => {
   const labRoom = await Room.create({
     code: 'RM-TL0001',
     name: 'Paraclinical Room TL',
-    roomType: 'Paraclinical',
     allowedRole: 'Veterinarian',
     status: 'Active',
   });
