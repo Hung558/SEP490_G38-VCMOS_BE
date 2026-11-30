@@ -192,7 +192,7 @@ const deleteMyPost = async (postId, authorId) => {
 // ===== Chia sẻ hành trình từ lịch sử khám (tự động ẩn thông tin nhạy cảm) =====
 // Dữ liệu lấy từ getShareablePetHistory (petTimeline.service): hàm nhẹ, đã kiểm tra quyền sở hữu (BR-23)
 // và chỉ select đúng các trường dùng để chia sẻ (ngày đơn, tên dịch vụ Done, ảnh before/after). Nó không đọc
-// MedicalRecord (SOAP, đơn thuốc), Invoice (giá tiền), intake/note của đơn... nên không có gì nhạy cảm để lọt.
+// MedicalRecord (SOAP, đơn thuốc), Invoice (giá tiền), note của đơn... nên không có gì nhạy cảm để lọt.
 // toShareableMilestone vẫn dựng object MỚI từ đầu (không spread) như một lớp bảo vệ thứ hai.
 const MAX_TIMELINE_ITEMS = 50;
 const MAX_TITLE_LENGTH = 200;

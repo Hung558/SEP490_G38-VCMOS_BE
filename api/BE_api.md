@@ -608,10 +608,6 @@
     "cageId": "<id_chuồng_tùy_chọn_nếu_muốn_đổi_khác_chuồng_đã_giữ>",
     "requiresIsolation": false,
     "note": "Ghi chú tiếp đón của lễ tân (tùy chọn)",
-    "intake": {
-      "symptoms": "Biểu hiện lâm sàng ban đầu (tùy chọn)",
-      "initialCondition": "Tình trạng lúc đến (tùy chọn)"
-    },
     "assignedStaffId": "<id_Bác_sĩ_hoặc_Groomer_nếu_gán_chung_cho_các_dịch_vụ>",
     "serviceAssignments": [
       {
@@ -624,7 +620,7 @@
   *(Lưu ý: Nếu không truyền `cageId`, hệ thống mặc định cho thú cưng vào đúng chuồng `reservedCageId` đã giữ sẵn lúc đặt lịch. Có thể truyền `assignedStaffId` dùng chung khi đơn chỉ có 1 dịch vụ hoặc cùng nhóm vai trò, hoặc truyền `serviceAssignments` / `services` để gán riêng cho từng dịch vụ).*
 - **Kết quả mong đợi**:
   - `200 OK`: 
-    - Chuyển `derivedStatus` từ `"Booked"` sang **`"CheckedIn"`**, lưu `checkedInAt`, `note` (nếu truyền) và `intake` (nếu truyền).
+    - Chuyển `derivedStatus` từ `"Booked"` sang **`"CheckedIn"`**, lưu `checkedInAt` và `note` (nếu truyền).
     - Tự động gán nhân sự cho dịch vụ (kiểm tra `Active` và khớp vai trò `Veterinarian` / `Groomer`), chuyển các dịch vụ đã có nhân sự sang **`"Waiting"`**, tự động cấp `queueNo` và ghi `enqueueAt`.
     - Kiểm tra tải trọng chuồng theo cân nặng thú cưng (`BR-11`: S $\le$ 5kg, M $\le$ 15kg, L $\le$ 30kg, XL > 30kg) và cờ cách ly (`requiresIsolation`), tạo `CageAssignment` và đổi `Cage.status` sang `"Occupied"`.
   - `400 Bad Request`: Chuồng chọn không đủ kích cỡ/không khớp cờ cách ly (`BR-11`), thiếu chuồng để Check-in, hoặc nhân sự không hợp lệ/sai vai trò dịch vụ.
@@ -800,7 +796,7 @@
     - Kiểm tra thứ tự `sequenceNo` theo **`BR-12`** (nếu dịch vụ đứng trước trong cùng đơn hẹn chưa `Done` thì chặn `409`).
     - Tự động giải phóng chuồng chờ (nếu thú cưng đang nằm trong chuồng chờ lúc đợi khám) theo **`BR-10`**.
     - Chuyển dịch vụ khám sang **`InProgress`** (ghi nhận `dequeueAt`), chuyển đơn hẹn sang **`InProgress`**, và khởi tạo bản nháp (`Draft`) `MedicalRecord`.
-    - **Tự động điền & khóa chữ `S` (`subjectiveNote`)**: BE tự copy nguyên văn triệu chứng/ghi chú tiếp nhận từ `AppointmentOrder` (`intake.symptoms` hoặc `note`) vào `subjectiveNote` và khóa chỉ đọc đối với bác sĩ.
+    - **Tự động điền & khóa chữ `S` (`subjectiveNote`)**: BE tự copy nguyên văn ghi chú đơn khám từ `AppointmentOrder.note` vào `subjectiveNote` và khóa chỉ đọc đối với bác sĩ.
   - `403 Forbidden`: Không phải bác sĩ được phân công phụ trách ca khám này.
   - `409 Conflict`: Khách chưa Check-in hoặc dịch vụ đứng trước chưa hoàn thành (`BR-12`).
 
@@ -900,7 +896,7 @@
   }
   ```
 - **Kết quả mong đợi**:
-  - `201 Created`: Tạo Sub-task trạng thái `Pending`, trả về `{ message, data }` kèm thông tin thú cưng, đơn hẹn (`note`, `intake`) và nhân sự liên quan.
+  - `201 Created`: Tạo Sub-task trạng thái `Pending`, trả về `{ message, data }` kèm thông tin thú cưng, đơn hẹn (`note`) và nhân sự liên quan.
   - `403 Forbidden`: Không phải bác sĩ được phân công phụ trách ca khám chính.
   - `409 Conflict`: Ca khám chính chưa ở trạng thái `InProgress` hoặc bệnh án đã khóa `Finalized`.
 

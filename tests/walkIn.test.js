@@ -401,47 +401,37 @@ describe('Walk-in Customer Reception & BR-04 Activation (/api/appointment-orders
     });
   });
 
-  describe('Walk-in với phiếu kê khai ban đầu (intake)', () => {
-    test('Trả 400 nếu truyền intake thiếu triệu chứng hoặc tình trạng lúc đến', async () => {
+  describe('Walk-in với ghi chú đơn khám (note)', () => {
+    test('Trả 400 nếu truyền note vượt quá 500 ký tự', async () => {
       const res = await request(app)
         .post('/api/appointment-orders/walk-in')
         .set('Authorization', `Bearer ${receptionistToken}`)
         .send({
           phone: '0988777666',
-          fullName: 'Khách Walkin Intake Lỗi',
+          fullName: 'Khách Walkin Note Lỗi',
           petInfo: { name: 'Bông', species: 'Mèo' },
-          intake: { symptoms: '   ', initialCondition: 'Tỉnh táo' },
+          note: 'a'.repeat(501),
           services: [{ serviceId: medicalService._id }],
         });
 
       expect(res.status).toBe(400);
-      expect(res.body.errors['intake.symptoms']).toMatch(/triệu chứng/i);
+      expect(res.body.errors.note).toMatch(/500/i);
     });
 
-    test('Lưu note và intake hợp lệ khi tiếp nhận khách vãng lai tại quầy', async () => {
+    test('Lưu note hợp lệ khi tiếp nhận khách vãng lai tại quầy', async () => {
       const res = await request(app)
         .post('/api/appointment-orders/walk-in')
         .set('Authorization', `Bearer ${receptionistToken}`)
         .send({
           phone: '0988777666',
-          fullName: 'Khách Walkin Intake Đủ',
+          fullName: 'Khách Walkin Note Đủ',
           petInfo: { name: 'Bông', species: 'Mèo' },
-          note: '  Khách báo bé bỏ ăn 1 ngày  ',
-          intake: {
-            symptoms: '  Bỏ ăn, hơi sốt  ',
-            initialCondition: '  Lờ đờ nhẹ, thân nhiệt 39.2 độ  ',
-          },
+          note: '  Khách báo bé bỏ ăn 1 ngày, hơi sốt  ',
           services: [{ serviceId: medicalService._id, assignedStaffId: vetUser._id }],
         });
 
       expect(res.status).toBe(201);
-      expect(res.body.data.appointment.note).toBe('Khách báo bé bỏ ăn 1 ngày');
-      expect(res.body.data.appointment.intake).toMatchObject({
-        symptoms: 'Bỏ ăn, hơi sốt',
-        initialCondition: 'Lờ đờ nhẹ, thân nhiệt 39.2 độ',
-      });
-      expect(res.body.data.appointment.intake.recordedBy).toBeTruthy();
-      expect(res.body.data.appointment.intake.recordedAt).toBeTruthy();
+      expect(res.body.data.appointment.note).toBe('Khách báo bé bỏ ăn 1 ngày, hơi sốt');
     });
   });
 

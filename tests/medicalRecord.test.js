@@ -188,11 +188,7 @@ describe('MedicalRecord Workflow (/api/medical-records)', () => {
       ownerId: ownerUser._id,
       petId: petDoc._id,
       date: '2026-11-10',
-      note: 'Ghi chú đặt lịch ban đầu',
-      intake: {
-        symptoms: 'Bỏ ăn 2 ngày, nôn khan buổi sáng',
-        initialCondition: 'Hơi mệt, vẫn đi lại được',
-      },
+      note: 'Bỏ ăn 2 ngày, nôn khan buổi sáng',
       derivedStatus: 'CheckedIn',
       checkedInAt: new Date(),
     });

@@ -26,7 +26,7 @@ const SUBTASK_POPULATE = [
       { path: 'serviceId', select: 'code name category requiredRole' },
       {
         path: 'orderId',
-        select: 'code date derivedStatus petId ownerId note intake',
+        select: 'code date derivedStatus petId ownerId note',
         populate: [
           { path: 'petId', select: 'code name species breed weight photoUrl' },
           { path: 'ownerId', select: 'code fullName phone' },

@@ -1,4 +1,4 @@
-// Test luồng ghi chú đặt lịch (note) & phiếu kê khai lễ tân khi check-in (intake) trên MongoDB LOCAL (vcmos_test)
+// Test luồng ghi chú đặt lịch & tiếp nhận (note) trên MongoDB LOCAL (vcmos_test)
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_secret';
 
 const request = require('supertest');
@@ -102,12 +102,12 @@ afterAll(async () => {
   await mongoose.disconnect();
 });
 
-describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
+describe('Appointment Note & Reception Check-in Flow', () => {
   let onlineOrderId;
   let onlineServiceId;
   let legacyOrderId;
 
-  test('1. Chủ nuôi không được tự truyền trường intake hoặc preferredStaffId khi đặt lịch online (400)', async () => {
+  test('1. Chủ nuôi không được tự truyền trường hệ thống (derivedStatus) hoặc preferredStaffId khi đặt lịch online (400)', async () => {
     const res = await request(app)
       .post('/api/appointment-services/online-booking')
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -115,12 +115,12 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
         petId: petDoc._id,
         date: formatDateOffsetVN(1),
         note: 'Bé ho từ tối qua',
-        intake: { symptoms: 'Giả mạo', initialCondition: 'Giả mạo' },
+        derivedStatus: 'CheckedIn',
         services: [{ serviceId: medicalService._id }],
       });
 
     expect(res.status).toBe(400);
-    expect(res.body.message).toMatch(/intake/i);
+    expect(res.body.message).toMatch(/derivedStatus/i);
 
     const prefStaffRes = await request(app)
       .post('/api/appointment-services/online-booking')
@@ -151,71 +151,45 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
     onlineOrderId = res.body.data.appointment._id;
     onlineServiceId = res.body.data.services[0]._id;
     expect(res.body.data.appointment.note).toBe('Bé bỏ ăn 1 ngày, ho nhẹ buổi sáng');
-    expect(res.body.data.appointment.intake).toBeNull();
+    expect(res.body.data.appointment.intake).toBeUndefined();
   });
 
-  test('3. Chặn phân công bác sĩ khi đơn còn Booked (400) và check-in thất bại (400) nếu gửi intake rỗng hoặc vượt 500 ký tự', async () => {
+  test('3. Chặn phân công bác sĩ khi đơn còn Booked (400) và check-in thất bại (400) nếu note vượt 500 ký tự', async () => {
     const assignBeforeCheckInRes = await request(app)
       .patch(`/api/appointment-services/${onlineServiceId}/assign-staff`)
       .set('Authorization', `Bearer ${receptionistToken}`)
       .send({ assignedStaffId: vetUser._id });
     expect(assignBeforeCheckInRes.status).toBe(400);
 
-    const blankRes = await request(app)
-      .patch(`/api/appointment-orders/${onlineOrderId}/check-in`)
-      .set('Authorization', `Bearer ${receptionistToken}`)
-      .send({
-        intake: {
-          symptoms: '   ',
-          initialCondition: 'Tỉnh táo',
-        },
-      });
-
-    expect(blankRes.status).toBe(400);
-    expect(blankRes.body.errors).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ field: 'intake.symptoms' }),
-      ])
-    );
-
     const longRes = await request(app)
       .patch(`/api/appointment-orders/${onlineOrderId}/check-in`)
       .set('Authorization', `Bearer ${receptionistToken}`)
       .send({
-        intake: {
-          symptoms: 'Ho nhẹ',
-          initialCondition: 'a'.repeat(501),
-        },
+        note: 'a'.repeat(501),
       });
 
     expect(longRes.status).toBe(400);
     expect(longRes.body.errors).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ field: 'intake.initialCondition' }),
+        expect.objectContaining({ field: 'note' }),
       ])
     );
   });
 
-  test('4. Lễ tân check-in gộp phân công bác sĩ + phiếu kê khai ban đầu (intake) thành công và lưu đầy đủ vào DB', async () => {
+  test('4. Lễ tân check-in gộp phân công bác sĩ + cập nhật ghi chú (note) thành công và lưu đầy đủ vào DB', async () => {
     const res = await request(app)
       .patch(`/api/appointment-orders/${onlineOrderId}/check-in`)
       .set('Authorization', `Bearer ${receptionistToken}`)
       .send({
         assignedStaffId: vetUser._id,
-        intake: {
-          symptoms: '  Ho khan từng cơn, chảy nước mũi trong  ',
-          initialCondition: '  Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ  ',
-        },
+        note: '  Ho khan từng cơn, chảy nước mũi trong; tỉnh táo, thân nhiệt 38.9 độ  ',
       });
 
     expect(res.status).toBe(200);
     expect(res.body.data.derivedStatus).toBe('CheckedIn');
-    expect(res.body.data.intake).toMatchObject({
-      symptoms: 'Ho khan từng cơn, chảy nước mũi trong',
-      initialCondition: 'Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ',
-      recordedBy: String(receptionistUser._id),
-    });
-    expect(res.body.data.intake.recordedAt).toBeTruthy();
+    expect(res.body.data.note).toBe(
+      'Ho khan từng cơn, chảy nước mũi trong; tỉnh táo, thân nhiệt 38.9 độ'
+    );
 
     const listRes = await request(app)
       .get('/api/appointment-orders')
@@ -223,14 +197,12 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
 
     expect(listRes.status).toBe(200);
     const foundOrder = listRes.body.data.find((o) => String(o._id) === String(onlineOrderId));
-    expect(foundOrder.note).toBe('Bé bỏ ăn 1 ngày, ho nhẹ buổi sáng');
-    expect(foundOrder.intake).toMatchObject({
-      symptoms: 'Ho khan từng cơn, chảy nước mũi trong',
-      initialCondition: 'Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ',
-    });
+    expect(foundOrder.note).toBe(
+      'Ho khan từng cơn, chảy nước mũi trong; tỉnh táo, thân nhiệt 38.9 độ'
+    );
   });
 
-  test('5. Vẫn tương thích ngược nếu FE chưa bật cờ intake (check-in không gửi body intake)', async () => {
+  test('5. Check-in không truyền note thì giữ nguyên note khách đã ghi khi đặt lịch online', async () => {
     const legacyBooking = await request(app)
       .post('/api/appointment-services/online-booking')
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -252,10 +224,13 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
 
     expect(checkInRes.status).toBe(200);
     expect(checkInRes.body.data.derivedStatus).toBe('CheckedIn');
-    expect(checkInRes.body.data.intake).toBeNull();
+    expect(checkInRes.body.data.note).toBe('Tái khám kiểm tra tai');
   });
 
-  test('6. Bác sĩ xem hàng đợi (my-queue), chi tiết bệnh án, tiền sử khám và hồ sơ thú cưng đều thấy đủ note & intake', async () => {
+  test('6. Bác sĩ xem hàng đợi (my-queue), chi tiết bệnh án, tiền sử khám và hồ sơ thú cưng đều thấy đủ note', async () => {
+    const expectedNote =
+      'Ho khan từng cơn, chảy nước mũi trong; tỉnh táo, thân nhiệt 38.9 độ';
+
     // 6a. Hàng đợi của bác sĩ
     const queueRes = await request(app)
       .get('/api/appointment-services/my-queue')
@@ -266,11 +241,7 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
       (item) => String(item._id) === String(onlineServiceId)
     );
     expect(queuedItem).toBeTruthy();
-    expect(queuedItem.orderId.note).toBe('Bé bỏ ăn 1 ngày, ho nhẹ buổi sáng');
-    expect(queuedItem.orderId.intake).toMatchObject({
-      symptoms: 'Ho khan từng cơn, chảy nước mũi trong',
-      initialCondition: 'Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ',
-    });
+    expect(queuedItem.orderId.note).toBe(expectedNote);
 
     // 6b. Bác sĩ bắt đầu & hoàn thành khám để tạo bệnh án
     await request(app)
@@ -289,35 +260,23 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
       });
     expect(completeRes.status).toBe(200);
 
-    // 6c. Xem chi tiết bệnh án -> có orderId.note và orderId.intake
+    // 6c. Xem chi tiết bệnh án -> có orderId.note
     const recordDetailRes = await request(app)
       .get(`/api/medical-records/service/${onlineServiceId}`)
       .set('Authorization', `Bearer ${vetToken}`);
 
     expect(recordDetailRes.status).toBe(200);
-    expect(recordDetailRes.body.appointmentServiceId.orderId.note).toBe(
-      'Bé bỏ ăn 1 ngày, ho nhẹ buổi sáng'
-    );
-    expect(recordDetailRes.body.appointmentServiceId.orderId.intake).toMatchObject({
-      symptoms: 'Ho khan từng cơn, chảy nước mũi trong',
-      initialCondition: 'Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ',
-    });
+    expect(recordDetailRes.body.appointmentServiceId.orderId.note).toBe(expectedNote);
 
-    // 6d. Xem tiền sử bệnh lý theo petId -> có orderId.note và orderId.intake
+    // 6d. Xem tiền sử bệnh lý theo petId -> có orderId.note
     const historyRes = await request(app)
       .get(`/api/medical-records/pet/${petDoc._id}`)
       .set('Authorization', `Bearer ${vetToken}`);
 
     expect(historyRes.status).toBe(200);
-    expect(historyRes.body.records[0].appointmentServiceId.orderId.note).toBe(
-      'Bé bỏ ăn 1 ngày, ho nhẹ buổi sáng'
-    );
-    expect(historyRes.body.records[0].appointmentServiceId.orderId.intake).toMatchObject({
-      symptoms: 'Ho khan từng cơn, chảy nước mũi trong',
-      initialCondition: 'Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ',
-    });
+    expect(historyRes.body.records[0].appointmentServiceId.orderId.note).toBe(expectedNote);
 
-    // 6e. Bác sĩ xem hồ sơ thú cưng (/api/pets/:petId) -> thấy appointmentNotes gồm cả note & intake
+    // 6e. Bác sĩ xem hồ sơ thú cưng (/api/pets/:petId) -> thấy appointmentNotes gồm note
     const petProfileRes = await request(app)
       .get(`/api/pets/${petDoc._id}`)
       .set('Authorization', `Bearer ${vetToken}`);
@@ -329,11 +288,7 @@ describe('Appointment Symptom Note & Reception Check-in Intake Flow', () => {
       (item) => String(item._id) === String(onlineOrderId)
     );
     expect(matchingOrderNote).toMatchObject({
-      note: 'Bé bỏ ăn 1 ngày, ho nhẹ buổi sáng',
-      intake: {
-        symptoms: 'Ho khan từng cơn, chảy nước mũi trong',
-        initialCondition: 'Tỉnh táo, hơi mệt, thân nhiệt 38.9 độ',
-      },
+      note: expectedNote,
     });
   });
 });
@@ -767,10 +722,6 @@ describe('Nhóm 1: Vá các lỗi logic đặt lịch, check-in, phân công, b�
         .send({
           cageId: largeCage._id,
           note: 'Lễ tân ghi chú: bé hơi nhát, cần chuồng rộng hơn',
-          intake: {
-            symptoms: 'Ngứa tai phải',
-            initialCondition: 'Tỉnh táo, cân nặng 9kg',
-          },
           serviceAssignments: [
             { appointmentServiceId: serviceId, assignedStaffId: vetUser._id },
           ],

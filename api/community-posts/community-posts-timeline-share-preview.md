@@ -29,7 +29,7 @@ The service uses a **whitelist**: it only selects the fields below (3 lightweigh
 
 | Source | Kept | Never read |
 |---|---|---|
-| `AppointmentOrder` (`derivedStatus = Done`) | `date` (milestone date), `code` (preview only) | `note`, `intake` (symptoms), `cancelReason`, … |
+| `AppointmentOrder` (`derivedStatus = Done`) | `date` (milestone date), `code` (preview only) | `note`, `cancelReason`, … |
 | `AppointmentService` (`status = Done`) | `Service.name`, `groomingNote.afterPhotoUrl` / `beforePhotoUrl` (only used to pick the milestone image) | `groomingNote.beforeNote` / `afterNote` / `recommendations`, `assignedStaffId`, … |
 | `MedicalRecord` | – | Everything (SOAP `S, O, A, P`, `prescriptions`, `notes`) |
 | `Invoice` | – | Everything (`items`, `totalAmount`, …) |

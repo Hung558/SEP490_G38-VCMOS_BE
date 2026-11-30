@@ -72,7 +72,7 @@ const gatherPetAndClinicContext = async (pet) => {
   const [orders, medicalRecords, inpatientRecords, activeServices, cages, activeVetsCount] =
     await Promise.all([
       AppointmentOrder.find({ petId: pet._id })
-        .select('code date derivedStatus note intake createdAt')
+        .select('code date derivedStatus note createdAt')
         .sort({ date: -1, createdAt: -1 })
         .limit(10)
         .lean(),

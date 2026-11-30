@@ -363,7 +363,6 @@ const getPetTimeline = async (currentUser, petId, filters = {}) => {
       statusLabel: buildOrderStatusLabel(order, rawServices),
       checkedInAt: order.checkedInAt,
       note: order.note || null,
-      intake: order.intake || null,
       cancelReason: order.cancelReason || null,
       cancelledAt: order.cancelledAt || null,
       categories: Array.from(categorySet),
@@ -450,7 +449,7 @@ const SHAREABLE_ORDER_STATUS = 'Done';
 /**
  * Lấy nhanh lịch sử khám ĐỦ ĐIỀU KIỆN CHIA SẺ của một thú cưng (UC-49), phục vụ API chia sẻ hành trình.
  * Khác getPetTimeline: chỉ cần 3 truy vấn nhẹ và chỉ select các trường dùng để chia sẻ,
- * không đọc bệnh án SOAP, đơn thuốc, hóa đơn, sub-task, nội trú, chuồng, intake/note của đơn.
+ * không đọc bệnh án SOAP, đơn thuốc, hóa đơn, sub-task, nội trú, chuồng, note của đơn.
  *
  * - Giữ nguyên kiểm tra quyền riêng tư y tế (BR-23): chủ nuôi chỉ thao tác với thú cưng của mình.
  *   Chỉ PetOwner được chia sẻ (cùng quy tắc với cờ canShareToCommunity của getPetTimeline).
@@ -488,7 +487,7 @@ const getShareablePetHistory = async (currentUser, petId, { orderIds, limit } = 
   if (orderIds) filter._id = { $in: orderIds };
 
   let orderQuery = AppointmentOrder.find(filter)
-    .select('code date') // tuyệt đối không lấy note / intake
+    .select('code date') // tuyệt đối không lấy note
     .sort({ date: -1, createdAt: -1 });
   if (limit) orderQuery = orderQuery.limit(limit);
 

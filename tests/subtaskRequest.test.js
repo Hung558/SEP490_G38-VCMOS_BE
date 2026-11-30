@@ -163,12 +163,6 @@ beforeAll(async () => {
     ownerId: ownerUser._id,
     date: '2026-11-13',
     note: 'Thú cưng nôn nhẹ buổi sáng',
-    intake: {
-      symptoms: 'Mệt mỏi, ít ăn',
-      initialCondition: 'Tỉnh táo, niêm mạc hồng nhạt',
-      recordedBy: receptionist._id,
-      recordedAt: new Date(),
-    },
     derivedStatus: 'InProgress',
     checkedInAt: new Date(),
   });
@@ -352,8 +346,8 @@ describe('PB-10: Sub-task Cận lâm sàng / Dịch vụ phụ (/api/subtask-req
       expect(labQueueRes.status).toBe(200);
       expect(labQueueRes.body.data).toHaveLength(1);
       expect(labQueueRes.body.data[0]._id).toBe(createdLabSubtaskId);
-      expect(labQueueRes.body.data[0].appointmentServiceId.orderId.intake.symptoms).toBe(
-        'Mệt mỏi, ít ăn'
+      expect(labQueueRes.body.data[0].appointmentServiceId.orderId.note).toBe(
+        'Thú cưng nôn nhẹ buổi sáng'
       );
 
       const badQueryRes = await request(app)
