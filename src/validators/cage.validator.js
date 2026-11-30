@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const SIZES = ['S', 'M', 'L', 'XL'];
 const ZONES = ['Holding', 'InpatientWard'];
 const STATUSES = ['Available', 'Occupied'];
+const QUERY_STATUSES = ['Available', 'Occupied', 'Deleted'];
 const SORT_FIELDS = ['label', 'size', 'zone', 'gridRow', 'gridCol', 'status', 'createdAt', 'updatedAt'];
 const MAX_LIMIT = 100;
 
@@ -205,8 +206,8 @@ function validateGetCages(query = {}) {
   const options = {};
 
   if (query.status !== undefined) {
-    if (!STATUSES.includes(query.status)) {
-      errors.push(`Trạng thái chuồng phải là một trong: ${STATUSES.join(', ')}`);
+    if (!QUERY_STATUSES.includes(query.status)) {
+      errors.push(`Trạng thái chuồng phải là một trong: ${QUERY_STATUSES.join(', ')}`);
     } else {
       filters.status = query.status;
     }

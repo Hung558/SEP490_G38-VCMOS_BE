@@ -41,19 +41,22 @@ async function createCage(data) {
 
 /**
  * List cages with optional filters and pagination.
+ * Mặc định ẩn các chuồng đã xóa mềm (status: 'Deleted'), trừ khi client lọc rõ ?status=Deleted.
  * filters: { status, size, zone, isIsolated }
  * options: { page = 1, limit = 20, sort = 'label' }
  */
 async function getCages(filters = {}, options = {}) {
   const { page = 1, limit = 20, sort = 'label' } = options;
+  const queryFilter =
+    filters.status !== undefined ? { ...filters } : { ...filters, status: { $ne: 'Deleted' } };
 
   const [items, total] = await Promise.all([
-    Cage.find(filters)
+    Cage.find(queryFilter)
       .sort(sort)
       .skip((page - 1) * limit)
       .limit(limit)
       .lean(),
-    Cage.countDocuments(filters),
+    Cage.countDocuments(queryFilter),
   ]);
 
   return {
@@ -70,13 +73,14 @@ async function getCages(filters = {}, options = {}) {
  * - holding: zone='Holding' (khu chuồng chờ — bên trong tách riêng tiểu khu normal và isolated)
  * - inpatient: zone='InpatientWard' (khu nội trú — bên trong tách riêng tiểu khu normal và isolated)
  * Mỗi khu và tiểu khu đều có { maxRow, maxCol, cages } sắp xếp gridRow ASC, gridCol ASC, kèm activeAssignment nếu đang Occupied.
+ * Luôn bỏ qua các chuồng đã xóa mềm (status: 'Deleted').
  */
 async function getCageLayout() {
   const CageAssignment = require('../models/CageAssignment');
   const InpatientRecord = require('../models/InpatientRecord');
 
   const [allCages, openAssignments, openInpatients] = await Promise.all([
-    Cage.find({}).sort({ gridRow: 1, gridCol: 1, label: 1 }).lean(),
+    Cage.find({ status: { $ne: 'Deleted' } }).sort({ gridRow: 1, gridCol: 1, label: 1 }).lean(),
     CageAssignment.find({ releasedAt: null })
       .select('_id cageId orderId assignedAt')
       .populate({
@@ -179,18 +183,19 @@ async function getCageLayout() {
 }
 
 /**
- * Get a single cage by id.
+ * Get a single cage by id (bỏ qua chuồng đã xóa mềm).
  */
 async function getCageById(id) {
   const cage = await Cage.findById(id);
-  if (!cage) throw new ServiceError('Không tìm thấy chuồng', 404);
+  if (!cage || cage.status === 'Deleted') throw new ServiceError('Không tìm thấy chuồng', 404);
   return cage;
 }
 
 /**
  * Update a cage by id.
- * Nếu thay đổi cấu trúc/tọa độ (zone, isIsolated, size, maxWeightKg, gridRow, gridCol):
- * cập nhật nguyên tử với điều kiện status = 'Available' để chặn sửa chuồng đang có thú cưng (409).
+ * - Chuồng đã xóa mềm (Deleted) không thể cập nhật (404).
+ * - Nếu thay đổi cấu trúc/tọa độ (zone, isIsolated, size, maxWeightKg, gridRow, gridCol):
+ *   cập nhật nguyên tử với điều kiện status = 'Available' để chặn sửa chuồng đang có thú cưng (409).
  */
 async function updateCage(id, data) {
   const modifiesStructure = STRUCTURAL_CAGE_FIELDS.some((field) => data[field] !== undefined);
@@ -205,17 +210,20 @@ async function updateCage(id, data) {
       if (updated) return updated;
 
       const existing = await Cage.findById(id);
-      if (!existing) throw new ServiceError('Không tìm thấy chuồng', 404);
+      if (!existing || existing.status === 'Deleted') {
+        throw new ServiceError('Không tìm thấy chuồng', 404);
+      }
       throw new ServiceError(
         'Không thể sửa cấu hình hoặc di chuyển tọa độ chuồng đang có thú cưng (Occupied)',
         409
       );
     }
 
-    const cage = await Cage.findByIdAndUpdate(id, data, {
-      new: true,
-      runValidators: true,
-    });
+    const cage = await Cage.findOneAndUpdate(
+      { _id: id, status: { $ne: 'Deleted' } },
+      data,
+      { returnDocument: 'after', runValidators: true }
+    );
     if (!cage) throw new ServiceError('Không tìm thấy chuồng', 404);
     return cage;
   } catch (err) {
@@ -224,9 +232,11 @@ async function updateCage(id, data) {
 }
 
 /**
- * Admin xóa chuồng khỏi sơ đồ:
- * - Chặn (409) nếu chuồng đang Occupied.
- * - Chặn (409) nếu chuồng đã từng có lịch sử CageAssignment / InpatientRecord / AppointmentOrder (bảo toàn audit BR-22).
+ * Admin xóa mềm chuồng khỏi sơ đồ (status -> 'Deleted', deletedAt = now):
+ * - Giữ nguyên bản ghi trong DB để bảo toàn lịch sử phân công / nội trú cũ (BR-22),
+ *   đồng thời nhả nhãn chuồng và tọa độ lưới nhờ partial unique index.
+ * - Chặn (409) nếu chuồng đang có thú cưng (Occupied hoặc còn CageAssignment/InpatientRecord đang mở).
+ * - Gỡ reservedCageId khỏi các lịch hẹn Booked chưa check-in để tránh lỗi khi khách đến check-in.
  */
 async function deleteCage(id) {
   const CageAssignment = require('../models/CageAssignment');
@@ -234,28 +244,37 @@ async function deleteCage(id) {
   const AppointmentOrder = require('../models/AppointmentOrder');
 
   const existing = await Cage.findById(id).lean();
-  if (!existing) throw new ServiceError('Không tìm thấy chuồng', 404);
+  if (!existing || existing.status === 'Deleted') {
+    throw new ServiceError('Không tìm thấy chuồng', 404);
+  }
   if (existing.status === 'Occupied') {
     throw new ServiceError('Không thể xóa chuồng đang có thú cưng (Occupied)', 409);
   }
 
-  const [hasAssignment, hasInpatient, hasReservedOrder] = await Promise.all([
-    CageAssignment.exists({ cageId: id }),
-    InpatientRecord.exists({ cageId: id }),
-    AppointmentOrder.exists({ reservedCageId: id }),
+  const [hasOpenAssignment, hasActiveInpatient] = await Promise.all([
+    CageAssignment.exists({ cageId: id, releasedAt: null }),
+    InpatientRecord.exists({ cageId: id, status: 'Admitted' }),
   ]);
 
-  if (hasAssignment || hasInpatient || hasReservedOrder) {
-    throw new ServiceError(
-      'Chuồng đã có lịch sử sử dụng/phân công, không thể xóa để bảo toàn dữ liệu kiểm toán (BR-22)',
-      409
-    );
+  if (hasOpenAssignment || hasActiveInpatient) {
+    throw new ServiceError('Không thể xóa chuồng đang có thú cưng lưu giữ hoặc nội trú', 409);
   }
 
-  const deleted = await Cage.findOneAndDelete({ _id: id, status: 'Available' }).lean();
+  const deleted = await Cage.findOneAndUpdate(
+    { _id: id, status: 'Available' },
+    { $set: { status: 'Deleted', deletedAt: new Date() } },
+    { returnDocument: 'after' }
+  ).lean();
+
   if (!deleted) {
-    throw new ServiceError('Chuồng vừa chuyển trạng thái Occupied, không thể xóa', 409);
+    throw new ServiceError('Chuồng vừa chuyển trạng thái hoặc đã bị xóa, không thể thực hiện', 409);
   }
+
+  // Gỡ giữ chỗ dự kiến trên các đơn Booked chưa check-in để tránh gán nhầm chuồng đã xóa mềm
+  await AppointmentOrder.updateMany(
+    { reservedCageId: id, derivedStatus: 'Booked' },
+    { $set: { reservedCageId: null } }
+  );
 
   return deleted;
 }

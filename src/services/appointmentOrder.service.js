@@ -171,7 +171,7 @@ const findAvailableReservedCageId = async ({ date, petWeight }) => {
     return null;
   }
 
-  const cageQuery = Cage.find({ isIsolated: false });
+  const cageQuery = Cage.find({ isIsolated: false, status: { $ne: 'Deleted' } });
   if (!cageQuery || typeof cageQuery.select !== 'function') {
     return null;
   }

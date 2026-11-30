@@ -92,7 +92,7 @@ const gatherPetAndClinicContext = async (pet) => {
         .select('code name category defaultDuration basePrice requiredRole description')
         .sort({ category: 1, name: 1 })
         .lean(),
-      Cage.find({}).select('zone isIsolated status').lean(),
+      Cage.find({ status: { $ne: 'Deleted' } }).select('zone isIsolated status').lean(),
       User.countDocuments({ role: 'Veterinarian', status: 'Active' }),
     ]);
 

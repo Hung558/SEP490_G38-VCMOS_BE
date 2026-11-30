@@ -99,12 +99,12 @@ describe('getCages', () => {
 
     const result = await cageService.getCages();
 
-    expect(Cage.find).toHaveBeenCalledWith({});
+    expect(Cage.find).toHaveBeenCalledWith({ status: { $ne: 'Deleted' } });
     expect(chain.sort).toHaveBeenCalledWith('label');
     expect(chain.skip).toHaveBeenCalledWith(0);
     expect(chain.limit).toHaveBeenCalledWith(20);
     expect(chain.lean).toHaveBeenCalledTimes(1);
-    expect(Cage.countDocuments).toHaveBeenCalledWith({});
+    expect(Cage.countDocuments).toHaveBeenCalledWith({ status: { $ne: 'Deleted' } });
     expect(result).toEqual({
       items,
       total: 1,
@@ -187,17 +187,21 @@ describe('getCageById', () => {
 });
 
 describe('updateCage', () => {
-  it('updates non-structural fields with findByIdAndUpdate', async () => {
+  it('updates non-structural fields atomically when not Deleted', async () => {
     const data = { label: 'A-99' };
     const updated = sampleCage(data);
-    Cage.findByIdAndUpdate.mockResolvedValue(updated);
+    Cage.findOneAndUpdate.mockResolvedValue(updated);
 
     const result = await cageService.updateCage(CAGE_ID, data);
 
-    expect(Cage.findByIdAndUpdate).toHaveBeenCalledWith(CAGE_ID, data, {
-      new: true,
-      runValidators: true,
-    });
+    expect(Cage.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: CAGE_ID, status: { $ne: 'Deleted' } },
+      data,
+      {
+        returnDocument: 'after',
+        runValidators: true,
+      }
+    );
     expect(result).toBe(updated);
   });
 
@@ -228,7 +232,7 @@ describe('updateCage', () => {
   });
 
   it('throws a 404 ServiceError when the cage does not exist', async () => {
-    Cage.findByIdAndUpdate.mockResolvedValue(null);
+    Cage.findOneAndUpdate.mockResolvedValue(null);
 
     await expectServiceError(
       cageService.updateCage(CAGE_ID, { status: 'Occupied' }),
@@ -238,7 +242,7 @@ describe('updateCage', () => {
   });
 
   it('throws a 409 ServiceError when the new label already exists', async () => {
-    Cage.findByIdAndUpdate.mockRejectedValue({ code: 11000 });
+    Cage.findOneAndUpdate.mockRejectedValue({ code: 11000 });
 
     await expectServiceError(
       cageService.updateCage(CAGE_ID, { label: 'A-02' }),

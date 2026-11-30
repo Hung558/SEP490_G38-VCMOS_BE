@@ -84,7 +84,7 @@ const buildSeriesBuckets = (from, to, groupBy) => {
 
 // Gom trạng thái chuồng hiện tại theo khu vực Holding / InpatientWard và chuồng cách ly
 const buildCageOccupancySnapshot = async () => {
-  const cages = await Cage.find().select('zone status isIsolated').lean();
+  const cages = await Cage.find({ status: { $ne: 'Deleted' } }).select('zone status isIsolated').lean();
 
   const summary = {
     total: cages.length,
