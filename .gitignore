@@ -32,3 +32,6 @@ AGENTS.md
 context.md
 
 defense
+
+# snapshot backup dữ liệu demo (chứa passwordHash/SĐT tài khoản)
+src/seeds/demo-snapshot.ejson
