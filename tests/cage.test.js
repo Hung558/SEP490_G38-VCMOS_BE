@@ -230,14 +230,14 @@ describe('Cage API — Sơ đồ chuồng theo tọa độ lưới (zone, isIsol
     expect(h1._id && hIso._id && nt1._id && ntIso._id).toBeTruthy();
   });
 
-  it('DELETE /api/cages/:id cho phép Admin xóa chuồng trống chưa có lịch sử, chặn xóa chuồng Occupied hoặc đã có lịch sử (409)', async () => {
+  it('DELETE /api/cages/:id xóa mềm (status=Deleted) chuồng trống kể cả khi đã có lịch sử cũ, ẩn khỏi danh sách/layout, nhả nhãn & tọa độ để tạo mới, và chặn chuồng đang Occupied (409)', async () => {
     const [unusedCage, usedCage, occupiedCage] = await Cage.create([
       { label: 'DEL-01', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 1, status: 'Available' },
       { label: 'DEL-02', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 2, status: 'Available' },
       { label: 'DEL-03', size: 'S', zone: 'Holding', gridRow: 1, gridCol: 3, status: 'Occupied' },
     ]);
 
-    const order = await AppointmentOrder.create({
+    const doneOrder = await AppointmentOrder.create({
       code: 'APT-CGDEL1',
       petId: petDoc._id,
       ownerId: ownerUser._id,
@@ -247,25 +247,81 @@ describe('Cage API — Sơ đồ chuồng theo tọa độ lưới (zone, isIsol
     });
     await CageAssignment.create({
       cageId: usedCage._id,
-      orderId: order._id,
+      orderId: doneOrder._id,
       assignedById: receptionUser._id,
       assignedAt: new Date(),
       releasedAt: new Date(),
     });
 
-    // Xóa chuồng trống chưa từng dùng -> 200
+    // Đơn Booked tương lai đang giữ chỗ dự kiến vào unusedCage -> phải tự gỡ reservedCageId về null khi xóa mềm
+    const futureBookedOrder = await AppointmentOrder.create({
+      code: 'APT-CGDEL2',
+      petId: petDoc._id,
+      ownerId: ownerUser._id,
+      date: '2026-12-15',
+      derivedStatus: 'Booked',
+      reservedCageId: unusedCage._id,
+    });
+
+    // 1. Xóa mềm chuồng nhập thừa chưa từng dùng -> 200, giữ bản ghi status='Deleted' trong DB
     const okDel = await request(app)
       .delete(`/api/cages/${unusedCage._id}`)
       .set('Authorization', `Bearer ${adminToken}`);
     expect(okDel.status).toBe(200);
+    expect(okDel.body.data.status).toBe('Deleted');
+    expect(okDel.body.data.deletedAt).toBeTruthy();
 
-    // Chặn xóa chuồng đã có lịch sử CageAssignment -> 409 (BR-22)
+    const clearedBooked = await AppointmentOrder.findById(futureBookedOrder._id).lean();
+    expect(clearedBooked.reservedCageId).toBeNull();
+
+    // 2. Xóa mềm chuồng trống đã có lịch sử cũ (đã giải phóng) -> 200, vẫn bảo toàn bản ghi DB cho kiểm toán BR-22
     const histDel = await request(app)
       .delete(`/api/cages/${usedCage._id}`)
       .set('Authorization', `Bearer ${adminToken}`);
-    expect(histDel.status).toBe(409);
+    expect(histDel.status).toBe(200);
+    expect(histDel.body.data.status).toBe('Deleted');
+    const stillInDb = await Cage.findById(usedCage._id).lean();
+    expect(stillInDb).toBeTruthy();
+    expect(stillInDb.status).toBe('Deleted');
 
-    // Chặn xóa chuồng đang Occupied -> 409
+    // 3. Chuồng đã xóa mềm không còn hiện trong GET /api/cages, GET /api/cages/layout và GET/PATCH/DELETE /:id trả 404
+    const listRes = await request(app)
+      .get('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data.items.map((c) => c.label)).toEqual(['DEL-03']);
+
+    const layoutRes = await request(app)
+      .get('/api/cages/layout')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(layoutRes.status).toBe(200);
+    expect(layoutRes.body.data.totalCages).toBe(1);
+
+    const getDeletedRes = await request(app)
+      .get(`/api/cages/${unusedCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(getDeletedRes.status).toBe(404);
+
+    const patchDeletedRes = await request(app)
+      .patch(`/api/cages/${unusedCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ label: 'DEL-01-NEW' });
+    expect(patchDeletedRes.status).toBe(404);
+
+    const delAgainRes = await request(app)
+      .delete(`/api/cages/${unusedCage._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delAgainRes.status).toBe(404);
+
+    // 4. Sau khi xóa mềm, Admin có thể tạo lại chuồng mới dùng đúng nhãn & tọa độ cũ (1, 1)
+    const recreateRes = await request(app)
+      .post('/api/cages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ label: 'DEL-01', size: 'M', zone: 'Holding', gridRow: 1, gridCol: 1 });
+    expect(recreateRes.status).toBe(201);
+    expect(recreateRes.body.data.status).toBe('Available');
+
+    // 5. Vẫn chặn xóa mềm chuồng đang Occupied -> 409
     const occDel = await request(app)
       .delete(`/api/cages/${occupiedCage._id}`)
       .set('Authorization', `Bearer ${adminToken}`);
