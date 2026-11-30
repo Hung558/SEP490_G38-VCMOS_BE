@@ -473,7 +473,7 @@ const updateInvoiceRetailItems = async (invoiceId, { addItems = [], removeItemId
 
 /**
  * Hoàn tất đồng bộ hồ sơ sau khi hóa đơn chuyển Paid (UC-46, UC-47, BR-14, UC-31):
- * - Đổi AppointmentOrder sang Done.
+ * - Đổi AppointmentOrder sang Done và ghi nhận endedAt (thời điểm hoàn tất).
  * - Khóa vĩnh viễn toàn bộ MedicalRecord của đơn sang Finalized.
  * - Đóng các CageAssignment đang mở của đơn và trả chuồng về Available.
  */
@@ -505,7 +505,7 @@ const finalizeAfterPayment = async (invoice, paidAt, session = null) => {
         previousOrderStatus = existingOrder.derivedStatus;
         await AppointmentOrder.updateOne(
           { _id: targetOrderId },
-          { $set: { derivedStatus: 'Done' } },
+          { $set: { derivedStatus: 'Done', endedAt: new Date() } },
           sessionOpt
         );
       }
@@ -568,7 +568,10 @@ const finalizeAfterPayment = async (invoice, paidAt, session = null) => {
     if (!session) {
       await Promise.allSettled([
         previousOrderStatus
-          ? AppointmentOrder.updateOne({ _id: targetOrderId }, { $set: { derivedStatus: previousOrderStatus } })
+          ? AppointmentOrder.updateOne(
+              { _id: targetOrderId },
+              { $set: { derivedStatus: previousOrderStatus, endedAt: null } }
+            )
           : Promise.resolve(),
         draftedRecordIds.length > 0
           ? MedicalRecord.updateMany({ _id: { $in: draftedRecordIds } }, { $set: { status: 'Draft' } })
