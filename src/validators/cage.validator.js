@@ -2,7 +2,6 @@ const mongoose = require('mongoose');
 
 const SIZES = ['S', 'M', 'L', 'XL'];
 const ZONES = ['Holding', 'InpatientWard'];
-const STATUSES = ['Available', 'Occupied'];
 const QUERY_STATUSES = ['Available', 'Occupied', 'Deleted'];
 const SORT_FIELDS = ['label', 'size', 'zone', 'gridRow', 'gridCol', 'status', 'createdAt', 'updatedAt'];
 const MAX_LIMIT = 100;
@@ -120,15 +119,6 @@ function checkCageFields(body, { requireAll }) {
     }
   }
 
-  // status
-  if (body.status !== undefined) {
-    if (!STATUSES.includes(body.status)) {
-      errors.push(`Trạng thái chuồng phải là một trong: ${STATUSES.join(', ')}`);
-    } else {
-      data.status = body.status;
-    }
-  }
-
   return { data, errors };
 }
 
@@ -145,6 +135,7 @@ function validateCageId(id) {
 
 /**
  * Validate the body for creating a cage (e.g. req.body).
+ * Chuồng mới tạo luôn tự động có status = 'Available', không cho client đặt trạng thái thủ công.
  * Returns sanitized data ready for cage.service.createCage.
  */
 const WRITABLE_CAGE_FIELDS = [
@@ -155,7 +146,6 @@ const WRITABLE_CAGE_FIELDS = [
   'isIsolated',
   'gridRow',
   'gridCol',
-  'status',
 ];
 
 function validateCreateCage(body) {
@@ -166,19 +156,33 @@ function validateCreateCage(body) {
   const { data, errors } = checkCageFields(pick(body, WRITABLE_CAGE_FIELDS), {
     requireAll: true,
   });
+
+  if (body.status !== undefined && body.status !== 'Available') {
+    errors.push('Chuồng mới tạo mặc định luôn ở trạng thái Available, không được đặt trạng thái thủ công');
+  }
+
   if (errors.length) throw new ValidationError(errors);
 
+  // Luôn tự set ở server theo quy tắc nghiệp vụ: chuồng mới tạo luôn trống (Available)
+  data.status = 'Available';
   return data;
 }
 
 /**
  * Validate the body for updating a cage (e.g. req.body).
+ * Không cho phép Admin sửa thủ công status (Available/Occupied do hệ thống tự quản lý khi gán/trả chuồng).
  * Only provided fields are checked; at least one is required.
  * Returns sanitized data ready for cage.service.updateCage.
  */
 function validateUpdateCage(body) {
   if (!isPlainObject(body)) {
     throw new ValidationError(['Dữ liệu gửi lên không hợp lệ']);
+  }
+
+  if (body.status !== undefined) {
+    throw new ValidationError([
+      'Không được phép cập nhật thủ công trạng thái chuồng; hệ thống tự động đổi Available/Occupied khi gán hoặc trả chuồng',
+    ]);
   }
 
   const { data, errors } = checkCageFields(pick(body, WRITABLE_CAGE_FIELDS), {
