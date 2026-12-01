@@ -25,7 +25,7 @@ router.get(
   userController.listStaff
 );
 
-// Lễ tân / Admin xem chi tiết hàng đợi đang khám & đang chờ của 1 bác sĩ
+// Lễ tân / Admin xem chi tiết hàng đợi đang thực hiện & đang chờ của 1 bác sĩ hoặc nhân viên spa
 router.get(
   '/staff/:staffId/queue',
   protect,

@@ -35,9 +35,9 @@
     `{ maxRow, maxCol, cages, normal: { maxRow, maxCol, cages }, isolated: { maxRow, maxCol, cages } }`.
   - Chuồng `Occupied` có thêm `activeAssignment: { assignmentId, orderId, orderCode, assignedAt, pet }`.
 
-## 5. Doctor Queue Workload (`/api/users/staff`)
-- `GET /api/users/staff?role=Veterinarian&includeWorkload=true` → thêm `workload` (`inProgressCount`, `waitingCount`, `totalActiveCount`, `estimatedWaitMinutes`, `workloadStatus`: `'Free'|'InExam'|'Busy'`), sort bác sĩ rảnh nhất lên đầu.
-- `GET /api/users/staff/:staffId/queue` (`Receptionist`, `Admin`) → `{ message, data: { staff, workload, items } }`.
+## 5. Staff Queue Workload (`/api/users/staff`) — Áp dụng cho cả `Veterinarian` và `Groomer`
+- `GET /api/users/staff?role=Veterinarian|Groomer&includeWorkload=true` (hoặc Lễ tân gọi kèm `role`/`serviceId`) → thêm `workload` (`inProgressCount`, `waitingCount`, `totalActiveCount`, `estimatedWaitMinutes`, `workloadStatus`: `'Free'|'InExam'|'Busy'`), sort nhân sự rảnh nhất lên đầu.
+- `GET /api/users/staff/:staffId/queue` (`Receptionist`, `Admin`) → `{ message, data: { staff, workload, items } }` (hỗ trợ cả `Veterinarian` và `Groomer`; trả `400` nếu không phải 2 vai trò này).
 
 ## 6. Overdue Job after 30 Minutes (`JOB-01`)
 - Cron `*/5 * * * *` (`Asia/Ho_Chi_Minh`), grace period `30` phút (`OVERDUE_GRACE_MINUTES`).

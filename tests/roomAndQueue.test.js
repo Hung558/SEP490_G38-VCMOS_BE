@@ -322,23 +322,33 @@ describe('Yêu cầu 1: Quản lý Phòng chuyên dụng (/api/rooms) dành cho 
     expect(String(createdSpaSvc.assignedStaffId._id)).toBe(String(groomer1._id));
     expect(createdSpaSvc.queueNo).toBe(1);
     expect(createdSpaSvc.roomId).toBeUndefined();
+
+    // Dọn đơn phụ của test 3 để không ảnh hưởng bộ test Workload bên dưới
+    const createdOrderId = createdSpaSvc.orderId || walkInRes.body.data._id;
+    await Promise.all([
+      AppointmentService.deleteMany({ orderId: createdOrderId }),
+      AppointmentOrder.deleteOne({ _id: createdOrderId }),
+      CageAssignment.deleteMany({ orderId: createdOrderId }),
+    ]);
+
     void holdingCage1;
     void groomer1Token;
     void groomer2Token;
     void StaffSchedule;
-    void CageAssignment;
   });
 });
 
-describe('Yêu cầu 3: Thông số độ đông hàng đợi Bác sĩ (2 lớp)', () => {
+describe('Yêu cầu 3: Thông số độ đông hàng đợi Bác sĩ & Nhân viên Spa (2 lớp)', () => {
   const today = formatDateOffsetVN(0);
 
   beforeAll(async () => {
-    const [ordA, ordB, ordC, ordD] = await AppointmentOrder.create([
+    const [ordA, ordB, ordC, ordD, ordSpa1, ordSpa2] = await AppointmentOrder.create([
       { code: 'APT-WL0001', petId: pet1._id, ownerId: ownerUser._id, date: today, derivedStatus: 'InProgress', checkedInAt: new Date() },
       { code: 'APT-WL0002', petId: pet2._id, ownerId: ownerUser._id, date: today, derivedStatus: 'CheckedIn', checkedInAt: new Date() },
       { code: 'APT-WL0003', petId: pet1._id, ownerId: ownerUser._id, date: today, derivedStatus: 'CheckedIn', checkedInAt: new Date() },
       { code: 'APT-WL0004', petId: pet2._id, ownerId: ownerUser._id, date: today, derivedStatus: 'CheckedIn', checkedInAt: new Date() },
+      { code: 'APT-WL0005', petId: pet1._id, ownerId: ownerUser._id, date: today, derivedStatus: 'InProgress', checkedInAt: new Date() },
+      { code: 'APT-WL0006', petId: pet2._id, ownerId: ownerUser._id, date: today, derivedStatus: 'CheckedIn', checkedInAt: new Date() },
     ]);
 
     const t0 = new Date(Date.now() - 25 * 60 * 1000);
@@ -348,6 +358,8 @@ describe('Yêu cầu 3: Thông số độ đông hàng đợi Bác sĩ (2 lớp)
     // vetFree: 0 ca -> Free (0 phút)
     // vetInExam: 1 ca InProgress (45 phút) -> InExam (45 phút)
     // vetBusy: 1 ca InProgress (30p) + 2 ca Waiting (30p + 45p, 1 ca Emergency) -> Busy (3 ca, 105 phút)
+    // groomer2: 0 ca -> Free (0 phút)
+    // groomer1: 1 ca InProgress (60p) + 1 ca Waiting Emergency (60p) -> InExam (2 ca, 120 phút)
     await AppointmentService.create([
       {
         orderId: ordA._id,
@@ -386,6 +398,26 @@ describe('Yêu cầu 3: Thông số độ đông hàng đợi Bác sĩ (2 lớp)
         isEmergency: true,
         queueNo: 3,
         enqueueAt: t2,
+      },
+      {
+        orderId: ordSpa1._id,
+        serviceId: groomingService._id,
+        sequenceNo: 1,
+        assignedStaffId: groomer1._id,
+        status: 'InProgress',
+        isEmergency: false,
+        queueNo: 1,
+        enqueueAt: t0,
+      },
+      {
+        orderId: ordSpa2._id,
+        serviceId: groomingService._id,
+        sequenceNo: 1,
+        assignedStaffId: groomer1._id,
+        status: 'Waiting',
+        isEmergency: true,
+        queueNo: 2,
+        enqueueAt: t1,
       },
     ]);
   });
@@ -439,11 +471,11 @@ describe('Yêu cầu 3: Thông số độ đông hàng đợi Bác sĩ (2 lớp)
       .set('Authorization', `Bearer ${vetFreeToken}`);
     expect(vetForbid.status).toBe(403);
 
-    // Gọi cho Groomer -> 400
-    const groomerBad = await request(app)
-      .get(`/api/users/staff/${groomer1._id}/queue`)
+    // Gọi cho vai trò không phải Veterinarian/Groomer (vd: Receptionist) -> 400
+    const recepBad = await request(app)
+      .get(`/api/users/staff/${recepUser._id}/queue`)
       .set('Authorization', `Bearer ${recepToken}`);
-    expect(groomerBad.status).toBe(400);
+    expect(recepBad.status).toBe(400);
 
     // Lễ tân gọi cho vetBusy -> 200
     const res = await request(app)
@@ -465,5 +497,62 @@ describe('Yêu cầu 3: Thông số độ đông hàng đợi Bác sĩ (2 lớp)
     expect(items[0].service).toMatchObject({ code: 'SRV-RQ0001', defaultDuration: 30 });
     expect(typeof items[0].waitingMinutes).toBe('number');
     expect(items[0].waitingMinutes).toBeGreaterThanOrEqual(20);
+  });
+
+  test('Lớp 1 (Groomer): GET /api/users/staff?role=Groomer và ?serviceId=<spa> trả workload & sắp xếp Groomer rảnh nhất lên đầu', async () => {
+    // Lễ tân gọi role=Groomer không cần truyền includeWorkload vẫn tự bật workload
+    const resByRole = await request(app)
+      .get('/api/users/staff?role=Groomer')
+      .set('Authorization', `Bearer ${recepToken}`);
+
+    expect(resByRole.status).toBe(200);
+    expect(resByRole.body.items).toHaveLength(2);
+    // Thứ tự: groomer2 (0p, Free) -> groomer1 (120p, InExam)
+    expect(resByRole.body.items.map((u) => u.code)).toEqual(['USR-RQ0008', 'USR-RQ0007']);
+    expect(resByRole.body.items[0].workload).toEqual({
+      inProgressCount: 0,
+      waitingCount: 0,
+      totalActiveCount: 0,
+      estimatedWaitMinutes: 0,
+      workloadStatus: 'Free',
+    });
+    expect(resByRole.body.items[1].workload).toEqual({
+      inProgressCount: 1,
+      waitingCount: 1,
+      totalActiveCount: 2,
+      estimatedWaitMinutes: 120,
+      workloadStatus: 'InExam',
+    });
+
+    // Gọi kèm serviceId của dịch vụ Grooming + includeWorkload=true
+    const resByService = await request(app)
+      .get(`/api/users/staff?serviceId=${groomingService._id}&includeWorkload=true`)
+      .set('Authorization', `Bearer ${recepToken}`);
+
+    expect(resByService.status).toBe(200);
+    expect(resByService.body.items.map((u) => u.code)).toEqual(['USR-RQ0008', 'USR-RQ0007']);
+    expect(resByService.body.items[1].workload.estimatedWaitMinutes).toBe(120);
+  });
+
+  test('Lớp 2 (Groomer): GET /api/users/staff/:groomerId/queue trả 200 với đầy đủ workload và danh sách hàng đợi Spa', async () => {
+    const res = await request(app)
+      .get(`/api/users/staff/${groomer1._id}/queue`)
+      .set('Authorization', `Bearer ${recepToken}`);
+
+    expect(res.status).toBe(200);
+    const { staff, workload, items } = res.body.data;
+    expect(staff).toMatchObject({ code: 'USR-RQ0007', role: 'Groomer' });
+    expect(workload).toEqual({
+      inProgressCount: 1,
+      waitingCount: 1,
+      totalActiveCount: 2,
+      estimatedWaitMinutes: 120,
+      workloadStatus: 'InExam',
+    });
+    expect(items.map((i) => i.orderCode)).toEqual(['APT-WL0005', 'APT-WL0006']);
+    expect(items[0].status).toBe('InProgress');
+    expect(items[1].status).toBe('Waiting');
+    expect(items[1].isEmergency).toBe(true);
+    expect(items[0].service).toMatchObject({ code: 'SRV-RQ0003', defaultDuration: 60 });
   });
 });
