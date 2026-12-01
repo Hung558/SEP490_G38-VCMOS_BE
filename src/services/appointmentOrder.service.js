@@ -426,10 +426,10 @@ const createOnlineAppointment = async (ownerId, { petId, date, note, slotStart, 
 };
 
 /**
- * List the current user's online appointments, newest date first.
+ * List the current user's appointments (both online and walk-in), newest date first.
  */
 const listMyOnlineAppointments = async (ownerId, { status, from, to, page = 1, limit = 10 }) => {
-  const filter = { ownerId, isOnline: true };
+  const filter = { ownerId };
   if (status) filter.derivedStatus = status;
   if (from || to) {
     filter.date = {};
@@ -452,7 +452,7 @@ const listMyOnlineAppointments = async (ownerId, { status, from, to, page = 1, l
 };
 
 const getMyOnlineAppointment = async (ownerId, id) => {
-  const appointment = await AppointmentOrder.findOne({ _id: id, ownerId, isOnline: true }).lean();
+  const appointment = await AppointmentOrder.findOne({ _id: id, ownerId }).lean();
   if (!appointment) {
     throw createError(404, 'Không tìm thấy lịch hẹn');
   }

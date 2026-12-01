@@ -1,6 +1,6 @@
 # API Documentation: List My Online Bookings
 
-List the logged-in pet owner's online appointments, with optional filters and pagination. Results are sorted by appointment date (newest first), then by creation time (newest first).
+List all appointments (both online and walk-in) of the logged-in pet owner, with optional filters and pagination. Results are sorted by appointment date (newest first), then by creation time (newest first).
 
 ## Endpoint
 
@@ -31,7 +31,7 @@ GET http://localhost:9999/api/appointment-orders/me?status=Booked&from=2026-11-0
 
 ## Business rules
 
-- Only appointments owned by the logged-in user and created online (`isOnline: true`) are returned.
+- Returns all appointments owned by the logged-in user, including both online (`isOnline: true`) and walk-in (`isOnline: false`) appointments.
 - If no appointments match, the response is still `200` with an empty `data` array.
 
 ## Responses
