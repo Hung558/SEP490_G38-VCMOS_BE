@@ -595,6 +595,22 @@ describe('Walk-in Customer Reception & BR-04 Activation (/api/appointment-orders
         });
       expect(walkInRes.status).toBe(201);
       expect(walkInRes.body.data.appointment.derivedStatus).toBe('CheckedIn');
+
+      // 3. Chủ nuôi gọi GET /api/appointment-orders/me và /me/:id đều thấy đơn Walk-in của mình (200)
+      const walkInId = walkInRes.body.data.appointment._id;
+      const myListRes = await request(app)
+        .get('/api/appointment-orders/me')
+        .set('Authorization', `Bearer ${petOwnerToken}`);
+      expect(myListRes.status).toBe(200);
+      expect(myListRes.body.data.some((o) => String(o._id) === String(walkInId) && o.isOnline === false)).toBe(true);
+
+      const myDetailRes = await request(app)
+        .get(`/api/appointment-orders/me/${walkInId}`)
+        .set('Authorization', `Bearer ${petOwnerToken}`);
+      expect(myDetailRes.status).toBe(200);
+      expect(String(myDetailRes.body.data._id)).toBe(String(walkInId));
+      expect(myDetailRes.body.data.isOnline).toBe(false);
+      expect(myDetailRes.body.data.services).toHaveLength(1);
     });
   });
 });

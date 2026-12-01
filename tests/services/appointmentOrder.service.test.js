@@ -677,16 +677,15 @@ describe('createOnlineAppointment - receptionist notification', () => {
 // ---------- listMyOnlineAppointments ----------
 
 describe('listMyOnlineAppointments', () => {
-  it('uses default pagination and a base filter scoped to the owner and online bookings', async () => {
+  it('uses default pagination and a base filter scoped to the owner (both online and walk-in)', async () => {
     const chain = mockAppointmentFind([{ _id: 'a1' }]);
     AppointmentOrder.countDocuments.mockResolvedValue(1);
 
     const result = await service.listMyOnlineAppointments(OWNER_ID, {});
 
-    expect(AppointmentOrder.find).toHaveBeenCalledWith({ ownerId: OWNER_ID, isOnline: true });
+    expect(AppointmentOrder.find).toHaveBeenCalledWith({ ownerId: OWNER_ID });
     expect(AppointmentOrder.countDocuments).toHaveBeenCalledWith({
       ownerId: OWNER_ID,
-      isOnline: true,
     });
     expect(chain.sort).toHaveBeenCalledWith({ date: -1, createdAt: -1 });
     expect(chain.skip).toHaveBeenCalledWith(0);
@@ -703,7 +702,7 @@ describe('listMyOnlineAppointments', () => {
 
     await service.listMyOnlineAppointments(OWNER_ID, { status: 'Booked' });
 
-    const expected = { ownerId: OWNER_ID, isOnline: true, derivedStatus: 'Booked' };
+    const expected = { ownerId: OWNER_ID, derivedStatus: 'Booked' };
     expect(AppointmentOrder.find).toHaveBeenCalledWith(expected);
     expect(AppointmentOrder.countDocuments).toHaveBeenCalledWith(expected);
   });
@@ -716,7 +715,6 @@ describe('listMyOnlineAppointments', () => {
 
     expect(AppointmentOrder.find).toHaveBeenCalledWith({
       ownerId: OWNER_ID,
-      isOnline: true,
       date: { $gte: '2026-11-01', $lte: '2026-11-30' },
     });
   });
@@ -729,7 +727,6 @@ describe('listMyOnlineAppointments', () => {
 
     expect(AppointmentOrder.find).toHaveBeenCalledWith({
       ownerId: OWNER_ID,
-      isOnline: true,
       date: { $gte: '2026-11-01' },
     });
   });
@@ -742,7 +739,6 @@ describe('listMyOnlineAppointments', () => {
 
     expect(AppointmentOrder.find).toHaveBeenCalledWith({
       ownerId: OWNER_ID,
-      isOnline: true,
       date: { $lte: '2026-11-30' },
     });
   });
@@ -759,7 +755,6 @@ describe('listMyOnlineAppointments', () => {
 
     expect(AppointmentOrder.find).toHaveBeenCalledWith({
       ownerId: OWNER_ID,
-      isOnline: true,
       derivedStatus: 'Cancelled',
       date: { $gte: '2026-01-01', $lte: '2026-12-31' },
     });
@@ -1094,8 +1089,8 @@ describe('listAllAppointments', () => {
 // ---------- getMyOnlineAppointment ----------
 
 describe('getMyOnlineAppointment', () => {
-  it('returns the appointment when it belongs to the owner and is online', async () => {
-    const appointment = { _id: 'apt-1', ownerId: OWNER_ID, isOnline: true };
+  it('returns the appointment when it belongs to the owner (both online and walk-in)', async () => {
+    const appointment = { _id: 'apt-1', ownerId: OWNER_ID, isOnline: false };
     mockAppointmentFindOne(appointment);
 
     const mockServices = [{ _id: 'svc-1', sequenceNo: 1 }];
@@ -1112,7 +1107,6 @@ describe('getMyOnlineAppointment', () => {
     expect(AppointmentOrder.findOne).toHaveBeenCalledWith({
       _id: 'apt-1',
       ownerId: OWNER_ID,
-      isOnline: true,
     });
   });
 

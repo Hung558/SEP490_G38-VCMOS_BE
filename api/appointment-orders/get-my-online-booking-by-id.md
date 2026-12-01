@@ -1,6 +1,6 @@
 # API Documentation: Get My Online Booking by ID
 
-Get the details of one online appointment that belongs to the logged-in pet owner, including all services booked under that appointment.
+Get the details of one appointment (either online or walk-in) that belongs to the logged-in pet owner, including all services booked under that appointment.
 
 ## Endpoint
 
@@ -25,8 +25,8 @@ GET http://localhost:9999/api/appointment-orders/me/6ad96d4a9664da6b2c0d8d99
 
 ## Business rules
 
-- Only appointments owned by the logged-in user and created online (`isOnline: true`) are returned.
-- An appointment that exists but belongs to another user, or is not an online appointment, returns `404`, the same as one that does not exist.
+- Returns any appointment (online or walk-in) owned by the logged-in user.
+- An appointment that exists but belongs to another user returns `404`, the same as one that does not exist.
 - The response includes every service that belongs to the appointment in a `services` array, sorted by `sequenceNo` ascending.
 - Services are only loaded after ownership of the appointment is verified, so an owner can never see services of another user's appointment.
 - If the appointment has no services, `services` is an empty array (`[]`).
