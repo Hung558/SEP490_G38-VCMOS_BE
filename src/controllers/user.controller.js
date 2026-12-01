@@ -138,7 +138,7 @@ const listStaff = async (req, res) => {
       includeWorkload = query.includeWorkload === true || query.includeWorkload === 'true';
     } else if (
       req.user?.role === 'Receptionist' &&
-      (query.role === 'Veterinarian' || Boolean(query.serviceId))
+      (query.role === 'Veterinarian' || query.role === 'Groomer' || Boolean(query.serviceId))
     ) {
       includeWorkload = true;
     }
@@ -172,7 +172,7 @@ const getStaffQueueDetail = async (req, res) => {
 
     const data = await userService.getStaffQueueDetail(req.params.staffId.trim());
     return res.status(200).json({
-      message: 'Lấy chi tiết hàng đợi của bác sĩ thành công',
+      message: 'Lấy chi tiết hàng đợi của nhân sự thành công',
       data,
     });
   } catch (err) {

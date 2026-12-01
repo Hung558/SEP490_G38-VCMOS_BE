@@ -320,7 +320,7 @@ const buildWorkloadSummary = (activeServices = []) => {
 // Danh sách nhân viên (Veterinarian, Groomer) khả dụng:
 // - Lọc theo vai trò của serviceId (nếu truyền) hoặc role
 // - Loại trừ nhân sự đã báo bận trong StaffSchedule theo (date/workDate, shift/time)
-// - Nếu includeWorkload = true: tính tải thực tế cho từng Veterinarian và sắp xếp bác sĩ rảnh nhất lên đầu
+// - Nếu includeWorkload = true: tính tải thực tế cho từng Veterinarian / Groomer và sắp xếp người rảnh nhất lên đầu
 // - Tìm theo tên/mã/SĐT và phân trang
 const listStaff = async ({
   role,
@@ -409,13 +409,15 @@ const listStaff = async ({
   const allMatched = await User.find(filter).select(STAFF_FIELDS).sort({ fullName: 1, _id: 1 }).lean();
   const total = allMatched.length;
 
-  const vetIds = allMatched.filter((u) => u.role === 'Veterinarian').map((u) => u._id);
-  const servicesByVetId = new Map();
+  const clinicalStaffIds = allMatched
+    .filter((u) => STAFF_ROLES.includes(u.role))
+    .map((u) => u._id);
+  const servicesByStaffId = new Map();
 
-  if (vetIds.length > 0) {
+  if (clinicalStaffIds.length > 0) {
     const AppointmentService = require('../models/AppointmentService');
     const activeServices = await AppointmentService.find({
-      assignedStaffId: { $in: vetIds },
+      assignedStaffId: { $in: clinicalStaffIds },
       status: { $in: ['InProgress', 'Waiting'] },
     })
       .select('assignedStaffId status serviceId')
@@ -424,18 +426,18 @@ const listStaff = async ({
 
     for (const svc of activeServices) {
       const key = String(svc.assignedStaffId);
-      if (!servicesByVetId.has(key)) servicesByVetId.set(key, []);
-      servicesByVetId.get(key).push(svc);
+      if (!servicesByStaffId.has(key)) servicesByStaffId.set(key, []);
+      servicesByStaffId.get(key).push(svc);
     }
   }
 
   const enriched = allMatched.map((staff) => {
-    if (staff.role !== 'Veterinarian') return staff;
-    const workload = buildWorkloadSummary(servicesByVetId.get(String(staff._id)) || []);
+    if (!STAFF_ROLES.includes(staff.role)) return staff;
+    const workload = buildWorkloadSummary(servicesByStaffId.get(String(staff._id)) || []);
     return { ...staff, workload };
   });
 
-  // Sắp xếp bác sĩ ít thời gian chờ và ít ca nhất lên đầu để lễ tân dễ điều phối
+  // Sắp xếp nhân sự ít thời gian chờ và ít ca nhất lên đầu để lễ tân dễ điều phối
   enriched.sort((a, b) => {
     const waitA = a.workload ? a.workload.estimatedWaitMinutes : Number.MAX_SAFE_INTEGER;
     const waitB = b.workload ? b.workload.estimatedWaitMinutes : Number.MAX_SAFE_INTEGER;
@@ -459,14 +461,17 @@ const listStaff = async ({
   };
 };
 
-// Lớp 2: Lễ tân / Admin xem chi tiết hàng đợi hiện tại (InProgress & Waiting) của 1 Bác sĩ
+// Lớp 2: Lễ tân / Admin xem chi tiết hàng đợi hiện tại (InProgress & Waiting) của 1 Bác sĩ hoặc Nhân viên Spa
 const getStaffQueueDetail = async (staffId) => {
   const staff = await User.findById(staffId).select(STAFF_FIELDS).lean();
   if (!staff) {
     throw httpError(404, 'Không tìm thấy nhân sự');
   }
-  if (staff.role !== 'Veterinarian') {
-    throw httpError(400, 'Chỉ hỗ trợ xem chi tiết hàng đợi cho Bác sĩ thú y (Veterinarian)');
+  if (!STAFF_ROLES.includes(staff.role)) {
+    throw httpError(
+      400,
+      'Chỉ hỗ trợ xem chi tiết hàng đợi cho Bác sĩ thú y (Veterinarian) hoặc Nhân viên Spa (Groomer)'
+    );
   }
 
   const AppointmentService = require('../models/AppointmentService');
