@@ -35,9 +35,17 @@ const startConsultation = async (req, res) => {
   }
 };
 
+const collectUploadedImages = (req) => {
+  if (!req.files || typeof req.files !== 'object') return [];
+  const list = [];
+  if (Array.isArray(req.files.images)) list.push(...req.files.images);
+  if (Array.isArray(req.files.image)) list.push(...req.files.image);
+  return list;
+};
+
 /**
  * PUT /api/medical-records/service/:appointmentServiceId
- * Bác sĩ lưu nháp bệnh án chuẩn SOAP, kê đơn thuốc (UC-36, BR-16) và cập nhật cân nặng thú cưng
+ * Bác sĩ lưu nháp bệnh án chuẩn SOAP (kèm ảnh khám lâm sàng), kê đơn thuốc (UC-36, BR-16) và cập nhật cân nặng thú cưng
  */
 const saveDraft = async (req, res) => {
   try {
@@ -49,7 +57,8 @@ const saveDraft = async (req, res) => {
       });
     }
 
-    const bodyCheck = validateMedicalRecordPayload(req.body, { requireAllSoap: false });
+    const files = collectUploadedImages(req);
+    const bodyCheck = validateMedicalRecordPayload(req.body || {}, { requireAllSoap: false, files });
     if (!bodyCheck.isValid) {
       return res.status(400).json({
         message: 'Dữ liệu bệnh án không hợp lệ',
@@ -60,7 +69,8 @@ const saveDraft = async (req, res) => {
     const record = await medicalRecordService.saveDraftMedicalRecord(
       req.user.id,
       idCheck.value,
-      bodyCheck.value
+      bodyCheck.value,
+      files
     );
     return res.status(200).json(record);
   } catch (err) {
@@ -70,7 +80,7 @@ const saveDraft = async (req, res) => {
 
 /**
  * POST /api/medical-records/service/:appointmentServiceId/complete
- * Bác sĩ hoàn tất bệnh án SOAP (UC-37, BR-13), khóa bệnh án (BR-14), chuyển đơn sang WaitOwner (BR-09)
+ * Bác sĩ hoàn tất bệnh án SOAP (kèm ảnh khám lâm sàng, UC-37, BR-13), khóa bệnh án (BR-14), chuyển đơn sang WaitOwner (BR-09)
  */
 const completeConsultation = async (req, res) => {
   try {
@@ -82,7 +92,8 @@ const completeConsultation = async (req, res) => {
       });
     }
 
-    const bodyCheck = validateMedicalRecordPayload(req.body, { requireAllSoap: true });
+    const files = collectUploadedImages(req);
+    const bodyCheck = validateMedicalRecordPayload(req.body || {}, { requireAllSoap: true, files });
     if (!bodyCheck.isValid) {
       return res.status(400).json({
         message: 'Dữ liệu hoàn tất bệnh án không hợp lệ',
@@ -93,7 +104,8 @@ const completeConsultation = async (req, res) => {
     const result = await medicalRecordService.completeMedicalConsultation(
       req.user.id,
       idCheck.value,
-      bodyCheck.value
+      bodyCheck.value,
+      files
     );
     return res.status(200).json(result);
   } catch (err) {

@@ -17,6 +17,7 @@ const AppointmentOrder = require('../src/models/AppointmentOrder');
 const AppointmentService = require('../src/models/AppointmentService');
 const MedicalRecord = require('../src/models/MedicalRecord');
 const SubtaskRequest = require('../src/models/SubtaskRequest');
+const cloudinary = require('../src/config/cloudinary');
 
 const TEST_URI = process.env.MONGO_URI_TEST || 'mongodb://127.0.0.1:27017/vcmos_test';
 
@@ -607,6 +608,249 @@ describe('MedicalRecord Workflow (/api/medical-records)', () => {
       const closedAssignment = await CageAssignment.findOne({ orderId: checkedOrder._id }).lean();
       expect(cageAfter.status).toBe('Available');
       expect(closedAssignment.releasedAt).toBeTruthy();
+    });
+  });
+
+  describe('6. Đính kèm nhiều ảnh khám lâm sàng (SOAP Exam Photos) & dọn ảnh Cloudinary', () => {
+    const validJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const validWebp = Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ', 'binary');
+
+    const mockCloudinarySuccess = (prefix = 'exam') => {
+      let counter = 0;
+      const uploadSpy = jest.spyOn(cloudinary.uploader, 'upload_stream').mockImplementation((options, cb) => {
+        const idx = ++counter;
+        return {
+          end: () => {
+            cb(null, {
+              public_id: `${options.folder}/${prefix}_${idx}`,
+              secure_url: `https://res.cloudinary.com/demo/image/upload/v1/${options.folder}/${prefix}_${idx}.jpg`,
+            });
+          },
+        };
+      });
+      const destroySpy = jest.spyOn(cloudinary.uploader, 'destroy').mockResolvedValue({ result: 'ok' });
+      return { uploadSpy, destroySpy };
+    };
+
+    const createConsultationService = async (code = 'APO-IMG001') => {
+      const order = await AppointmentOrder.create({
+        code,
+        ownerId: ownerUser._id,
+        petId: petDoc._id,
+        date: '2026-11-15',
+        derivedStatus: 'CheckedIn',
+        note: 'Thú cưng bị nổi mẩn đỏ vùng da lưng',
+        checkedInAt: new Date(),
+      });
+      const svc = await AppointmentService.create({
+        orderId: order._id,
+        serviceId: examService._id,
+        assignedStaffId: vetUser._id,
+        sequenceNo: 1,
+        priceSnapshot: 200000,
+        status: 'Waiting',
+        enqueueAt: new Date(),
+      });
+      return { order, svc };
+    };
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('upload nhiều ảnh khám khi lưu nháp, nối thêm ảnh mới, giữ ảnh chọn lọc và tự xóa ảnh cũ bị gỡ khỏi Cloudinary', async () => {
+      const { uploadSpy, destroySpy } = mockCloudinarySuccess('soap');
+      const { svc } = await createConsultationService('APO-IMG001');
+
+      await request(app)
+        .post(`/api/medical-records/service/${svc._id}/start`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .expect(200);
+
+      // 1. Upload 2 ảnh đầu tiên + đơn thuốc JSON string qua multipart/form-data
+      const firstUploadRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .field('objectiveNote', 'Vùng da lưng có mảng ban đỏ rải rác')
+        .field(
+          'prescriptions',
+          JSON.stringify([
+            {
+              productId: String(activeMedicine._id),
+              dosage: '1 viên',
+              frequency: '2 lần/ngày',
+              durationDays: 5,
+            },
+          ])
+        )
+        .attach('images', validJpeg, { filename: 'skin1.jpg', contentType: 'image/jpeg' })
+        .attach('images', validPng, { filename: 'skin2.png', contentType: 'image/png' });
+
+      expect(firstUploadRes.status).toBe(200);
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(firstUploadRes.body.imageUrls).toHaveLength(2);
+      expect(firstUploadRes.body.prescriptions).toHaveLength(1);
+      const [url1, url2] = firstUploadRes.body.imageUrls;
+
+      // 2. Upload thêm 1 ảnh mới mà KHÔNG truyền imageUrls -> giữ nguyên 2 ảnh cũ + nối thêm ảnh 3
+      const appendRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .attach('images', validWebp, { filename: 'skin3.webp', contentType: 'image/webp' });
+
+      expect(appendRes.status).toBe(200);
+      expect(appendRes.body.imageUrls).toHaveLength(3);
+      const url3 = appendRes.body.imageUrls[2];
+
+      // 3. Chỉ giữ lại url1 & url3 (gỡ url2) -> tự gọi destroy đúng publicId của url2
+      const pruneRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .send({ imageUrls: [url1, url3] });
+
+      expect(pruneRes.status).toBe(200);
+      expect(pruneRes.body.imageUrls).toEqual([url1, url3]);
+      expect(destroySpy).toHaveBeenCalledTimes(1);
+      expect(destroySpy).toHaveBeenCalledWith(`medical-records/${svc._id}/soap_2`, {
+        resource_type: 'image',
+      });
+
+      // 4. Hoàn tất ca khám bằng JSON bình thường (không gửi imageUrls) -> bảo toàn đủ ảnh đã lưu
+      const completeRes = await request(app)
+        .post(`/api/medical-records/service/${svc._id}/complete`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .send({
+          objectiveNote: 'Đã chụp ảnh tổn thương da',
+          assessment: 'Viêm da dị ứng',
+          plan: 'Bôi thuốc và tái khám sau 7 ngày',
+        });
+
+      expect(completeRes.status).toBe(200);
+      expect(completeRes.body.medicalRecord.imageUrls).toEqual([url1, url3]);
+
+      // 5. Xem chi tiết & Xem tiền sử bệnh lý thú cưng đều thấy đủ imageUrls
+      const [detailRes, historyRes] = await Promise.all([
+        request(app)
+          .get(`/api/medical-records/service/${svc._id}`)
+          .set('Authorization', `Bearer ${ownerToken}`),
+        request(app)
+          .get(`/api/medical-records/pet/${petDoc._id}`)
+          .set('Authorization', `Bearer ${vetToken}`),
+      ]);
+
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.imageUrls).toEqual([url1, url3]);
+      expect(historyRes.status).toBe(200);
+      const matchedRecord = historyRes.body.records.find(
+        (r) => String(r._id) === String(completeRes.body.medicalRecord._id)
+      );
+      expect(matchedRecord.imageUrls).toEqual([url1, url3]);
+    });
+
+    it('tải thêm ảnh trực tiếp ngay trong lúc complete ca khám & chặn chỉnh sửa ảnh khi bệnh án đã Finalized (409)', async () => {
+      mockCloudinarySuccess('complete');
+      const { svc } = await createConsultationService('APO-IMG002');
+
+      await request(app)
+        .post(`/api/medical-records/service/${svc._id}/start`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .expect(200);
+
+      const completeRes = await request(app)
+        .post(`/api/medical-records/service/${svc._id}/complete`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .field('objectiveNote', 'Nhiệt độ 38.7°C')
+        .field('assessment', 'Nhiễm trùng tai ngoài')
+        .field('plan', 'Nhỏ tai 2 lần/ngày trong 7 ngày')
+        .attach('images', validJpeg, { filename: 'ear.jpg', contentType: 'image/jpeg' });
+
+      expect(completeRes.status).toBe(200);
+      expect(completeRes.body.medicalRecord.imageUrls).toHaveLength(1);
+
+      // Giả lập hóa đơn đã thanh toán khóa bệnh án -> Finalized
+      await MedicalRecord.findByIdAndUpdate(completeRes.body.medicalRecord._id, {
+        $set: { status: 'Finalized' },
+      });
+
+      const lockedRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .attach('images', validPng, { filename: 'late.png', contentType: 'image/png' });
+
+      expect(lockedRes.status).toBe(409);
+    });
+
+    it('chặn URL ngoài tự truyền, tệp giả mạo chữ ký ảnh, vượt quá 10 ảnh (400) và dọn ảnh nếu upload Cloudinary lỗi giữa chừng (502)', async () => {
+      const { svc } = await createConsultationService('APO-IMG003');
+      await request(app)
+        .post(`/api/medical-records/service/${svc._id}/start`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .expect(200);
+
+      // 1. Từ chối URL lạ không phải của bệnh án (400)
+      const untrustedUrlRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .send({ imageUrls: ['https://evil.example.com/fake.jpg'] });
+      expect(untrustedUrlRes.status).toBe(400);
+      expect(untrustedUrlRes.body.errors.imageUrls).toBeDefined();
+
+      // 2. Từ chối tệp giả mạo đuôi .jpg nhưng nội dung không phải Magic Bytes ảnh (400)
+      const fakeFileRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .attach('images', Buffer.from('fake-executable-bytes'), {
+          filename: 'fake.jpg',
+          contentType: 'image/jpeg',
+        });
+      expect(fakeFileRes.status).toBe(400);
+      expect(fakeFileRes.body.errors.images).toBeDefined();
+
+      // 3. Vượt quá 10 ảnh (cố đính kèm 11 ảnh) -> Multer chặn 400
+      let reqTooMany = request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`);
+      for (let i = 0; i < 11; i++) {
+        reqTooMany = reqTooMany.attach('images', validJpeg, {
+          filename: `img${i}.jpg`,
+          contentType: 'image/jpeg',
+        });
+      }
+      const tooManyRes = await reqTooMany;
+      expect(tooManyRes.status).toBe(400);
+
+      // 4. Upload 2 ảnh nhưng ảnh thứ 2 lỗi mạng Cloudinary -> xóa ngược ảnh 1 và trả 502
+      let callCount = 0;
+      jest.spyOn(cloudinary.uploader, 'upload_stream').mockImplementation((options, cb) => {
+        callCount += 1;
+        const current = callCount;
+        return {
+          end: () => {
+            if (current === 1) {
+              cb(null, {
+                public_id: `${options.folder}/partial_1`,
+                secure_url: `https://res.cloudinary.com/demo/image/upload/v1/${options.folder}/partial_1.jpg`,
+              });
+            } else {
+              cb(new Error('Cloudinary network error'));
+            }
+          },
+        };
+      });
+      const destroySpy = jest.spyOn(cloudinary.uploader, 'destroy').mockResolvedValue({ result: 'ok' });
+
+      const partialFailRes = await request(app)
+        .put(`/api/medical-records/service/${svc._id}`)
+        .set('Authorization', `Bearer ${vetToken}`)
+        .attach('images', validJpeg, { filename: 'p1.jpg', contentType: 'image/jpeg' })
+        .attach('images', validPng, { filename: 'p2.png', contentType: 'image/png' });
+
+      expect(partialFailRes.status).toBe(502);
+      expect(destroySpy).toHaveBeenCalledTimes(1);
+      expect(destroySpy).toHaveBeenCalledWith(`medical-records/${svc._id}/partial_1`, {
+        resource_type: 'image',
+      });
     });
   });
 });

@@ -1,6 +1,7 @@
 const express = require('express');
 const medicalRecordController = require('../controllers/medicalRecord.controller');
 const { protect, authorize } = require('../middlewares/auth.middleware');
+const { uploadMedicalRecordPhotos } = require('../middlewares/upload.middleware');
 
 const router = express.Router();
 
@@ -13,17 +14,19 @@ router.post(
   medicalRecordController.startConsultation
 );
 
-// 2. Bác sĩ lưu nháp bệnh án chuẩn SOAP, kê đơn thuốc (BR-16) và cập nhật cân nặng thú cưng
+// 2. Bác sĩ lưu nháp bệnh án chuẩn SOAP (kèm tối đa 10 ảnh khám lâm sàng), kê đơn thuốc (BR-16) và cập nhật cân nặng thú cưng
 router.put(
   '/service/:appointmentServiceId',
   authorize('Veterinarian'),
+  uploadMedicalRecordPhotos,
   medicalRecordController.saveDraft
 );
 
-// 3. Bác sĩ hoàn tất bệnh án SOAP (BR-13, BR-14), kết thúc ca khám và chuyển đơn sang WaitOwner (BR-09)
+// 3. Bác sĩ hoàn tất bệnh án SOAP (kèm ảnh khám lâm sàng, BR-13, BR-14), kết thúc ca khám và chuyển đơn sang WaitOwner (BR-09)
 router.post(
   '/service/:appointmentServiceId/complete',
   authorize('Veterinarian'),
+  uploadMedicalRecordPhotos,
   medicalRecordController.completeConsultation
 );
 

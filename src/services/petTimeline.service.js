@@ -333,6 +333,7 @@ const getPetTimeline = async (currentUser, petId, filters = {}) => {
               assessment: medRecord.assessment || '',
               plan: medRecord.plan || '',
               notes: medRecord.notes || '',
+              imageUrls: Array.isArray(medRecord.imageUrls) ? medRecord.imageUrls : [],
               prescriptions: medRecord.prescriptions || [],
               createdAt: medRecord.createdAt,
               updatedAt: medRecord.updatedAt,
