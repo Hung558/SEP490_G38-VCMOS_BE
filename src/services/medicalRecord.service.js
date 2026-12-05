@@ -5,14 +5,131 @@ const SubtaskRequest = require('../models/SubtaskRequest');
 const Product = require('../models/Product');
 const Pet = require('../models/Pet');
 const CageAssignment = require('../models/CageAssignment');
+const cloudinary = require('../config/cloudinary');
+const { MAX_MEDICAL_RECORD_IMAGES } = require('../middlewares/upload.middleware');
 const { createCageAssignment, releaseCageAssignment } = require('./cageAssignment.service');
 const { isBlank } = require('../validators/medicalRecord.validator');
+
+const MEDICAL_RECORD_CLOUDINARY_FOLDER = 'medical-records';
 
 const httpError = (statusCode, message, errors) => {
   const err = new Error(message);
   err.statusCode = statusCode;
   if (errors) err.errors = errors;
   return err;
+};
+
+const uploadMedicalImageBuffer = (buffer, folder) =>
+  new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { folder, resource_type: 'image' },
+      (err, result) => {
+        if (err || !result) {
+          return reject(err || new Error('Cloudinary upload failed'));
+        }
+        return resolve(result);
+      }
+    );
+    stream.end(buffer);
+  });
+
+const getPublicIdFromUrl = (url) => {
+  if (!url || typeof url !== 'string') return null;
+  const match = url.match(/\/upload\/(?:[^/]+\/)*?(?:v\d+\/)?(.+)\.[^./]+$/);
+  return match ? match[1] : null;
+};
+
+const deleteCloudinaryPublicIds = async (publicIds) => {
+  if (!Array.isArray(publicIds) || publicIds.length === 0) return;
+  await Promise.allSettled(
+    publicIds.map((publicId) =>
+      cloudinary.uploader.destroy(publicId, { resource_type: 'image' })
+    )
+  );
+};
+
+const deleteCloudinaryUrls = async (urls) => {
+  if (!Array.isArray(urls) || urls.length === 0) return;
+  const publicIds = urls.map(getPublicIdFromUrl).filter(Boolean);
+  await deleteCloudinaryPublicIds(publicIds);
+};
+
+/**
+ * Chuẩn bị và tải ảnh khám lâm sàng lên Cloudinary:
+ * - Nếu client gửi `imageUrls`, kiểm tra mọi URL đều phải thuộc chính bệnh án đang có (chống chèn URL lạ).
+ * - Nếu không gửi `imageUrls` mà chỉ upload ảnh mới, tự động giữ lại toàn bộ ảnh cũ và nối thêm ảnh mới.
+ * - Kiểm tra tổng (ảnh giữ lại + ảnh mới) <= 10. Nếu upload hỏng bất kỳ ảnh nào -> dọn sạch các ảnh vừa tải và ném 502.
+ */
+const prepareAndUploadMedicalImages = async (
+  existingRecord,
+  payloadImageUrls,
+  files = [],
+  appointmentServiceId
+) => {
+  const existingUrls = Array.isArray(existingRecord?.imageUrls) ? existingRecord.imageUrls : [];
+  const hasNewFiles = Array.isArray(files) && files.length > 0;
+
+  if (payloadImageUrls === undefined && !hasNewFiles) {
+    return {
+      shouldUpdate: false,
+      finalImageUrls: existingUrls,
+      uploadedPublicIds: [],
+      removedUrls: [],
+    };
+  }
+
+  let keptUrls = existingUrls;
+  let removedUrls = [];
+
+  if (payloadImageUrls !== undefined) {
+    const existingSet = new Set(existingUrls);
+    const hasUntrustedUrl = payloadImageUrls.some((url) => !existingSet.has(url));
+    if (hasUntrustedUrl) {
+      throw httpError(400, 'Dữ liệu bệnh án không hợp lệ', {
+        imageUrls: 'Chỉ có thể giữ lại ảnh đang có của bệnh án, ảnh mới phải được tải lên',
+      });
+    }
+    keptUrls = payloadImageUrls;
+    const keptSet = new Set(keptUrls);
+    removedUrls = existingUrls.filter((url) => !keptSet.has(url));
+  }
+
+  if (keptUrls.length + (hasNewFiles ? files.length : 0) > MAX_MEDICAL_RECORD_IMAGES) {
+    const msg = `Tổng số ảnh khám lâm sàng không được vượt quá ${MAX_MEDICAL_RECORD_IMAGES} ảnh`;
+    throw httpError(400, msg, { images: msg });
+  }
+
+  const uploadedPublicIds = [];
+  const uploadedUrls = [];
+
+  if (hasNewFiles) {
+    const folder = `${MEDICAL_RECORD_CLOUDINARY_FOLDER}/${appointmentServiceId}`;
+    const results = await Promise.allSettled(
+      files.map((file) => uploadMedicalImageBuffer(file.buffer, folder))
+    );
+
+    results.forEach((result) => {
+      if (result.status === 'fulfilled' && result.value?.public_id) {
+        uploadedPublicIds.push(result.value.public_id);
+      }
+    });
+
+    if (results.some((result) => result.status === 'rejected')) {
+      await deleteCloudinaryPublicIds(uploadedPublicIds);
+      throw httpError(502, 'Không thể tải ảnh khám lâm sàng lên hệ thống, vui lòng thử lại sau');
+    }
+
+    results.forEach((result) => {
+      uploadedUrls.push(result.value.secure_url);
+    });
+  }
+
+  return {
+    shouldUpdate: true,
+    finalImageUrls: [...keptUrls, ...uploadedUrls],
+    uploadedPublicIds,
+    removedUrls,
+  };
 };
 
 /**
@@ -216,7 +333,7 @@ const startMedicalConsultation = async (staffId, appointmentServiceId) => {
  * - Kiểm tra thuốc kê đơn phải đang Active / Còn hàng (BR-16).
  * - Tự động cập nhật cân nặng mới nhất vào hồ sơ thú cưng (Pet.weight) nếu bác sĩ nhập weight.
  */
-const saveDraftMedicalRecord = async (staffId, appointmentServiceId, payload) => {
+const saveDraftMedicalRecord = async (staffId, appointmentServiceId, payload, files = []) => {
   const { appointmentService, order } = await loadAndVerifyAssignedService(
     staffId,
     appointmentServiceId
@@ -249,46 +366,65 @@ const saveDraftMedicalRecord = async (staffId, appointmentServiceId, payload) =>
     prescriptionSnapshots = await buildPrescriptionSnapshots(payload.prescriptions);
   }
 
-  // Cập nhật cân nặng mới nhất của thú cưng từ chỉ số khám thực tế (Objective - O)
-  if (payload.weight !== undefined) {
-    await Pet.findByIdAndUpdate(order.petId, {
-      $set: { weight: payload.weight },
-    });
+  // Kiểm tra danh sách ảnh giữ lại & upload ảnh mới lên Cloudinary sau khi đã qua các chốt kiểm tra
+  const imageResult = await prepareAndUploadMedicalImages(
+    existingRecord,
+    payload.imageUrls,
+    files,
+    appointmentServiceId
+  );
+
+  let savedRecord;
+  try {
+    // Cập nhật cân nặng mới nhất của thú cưng từ chỉ số khám thực tế (Objective - O)
+    if (payload.weight !== undefined) {
+      await Pet.findByIdAndUpdate(order.petId, {
+        $set: { weight: payload.weight },
+      });
+    }
+
+    // Nếu dịch vụ đang ở Waiting mà bác sĩ lưu nháp luôn thì nhả chuồng chờ (BR-10) và chuyển sang InProgress
+    if (appointmentService.status === 'Waiting') {
+      await releaseOpenCageForOrder(order._id);
+      await AppointmentService.findByIdAndUpdate(appointmentServiceId, {
+        $set: { status: 'InProgress', dequeueAt: new Date() },
+      });
+      await AppointmentOrder.findByIdAndUpdate(order._id, {
+        $set: { derivedStatus: 'InProgress' },
+      });
+    }
+
+    const updateFields = {
+      petId: order.petId,
+      status: 'Draft',
+    };
+
+    // Khóa chữ S (subjectiveNote): chỉ tự động điền khi chưa có bản nháp, không cho phép ghi đè khi cập nhật
+    if (!existingRecord) {
+      updateFields.subjectiveNote = extractOrderSubjectiveNote(order);
+    }
+    if (payload.objectiveNote !== undefined) updateFields.objectiveNote = payload.objectiveNote;
+    if (payload.assessment !== undefined) updateFields.assessment = payload.assessment;
+    if (payload.plan !== undefined) updateFields.plan = payload.plan;
+    if (payload.notes !== undefined) updateFields.notes = payload.notes;
+    if (prescriptionSnapshots !== undefined) updateFields.prescriptions = prescriptionSnapshots;
+    if (imageResult.shouldUpdate) updateFields.imageUrls = imageResult.finalImageUrls;
+
+    savedRecord = await MedicalRecord.findOneAndUpdate(
+      { appointmentServiceId },
+      { $set: updateFields },
+      { upsert: true, returnDocument: 'after' }
+    )
+      .populate('petId', 'code name species breed weight')
+      .lean();
+  } catch (err) {
+    await deleteCloudinaryPublicIds(imageResult.uploadedPublicIds);
+    throw err;
   }
 
-  // Nếu dịch vụ đang ở Waiting mà bác sĩ lưu nháp luôn thì nhả chuồng chờ (BR-10) và chuyển sang InProgress
-  if (appointmentService.status === 'Waiting') {
-    await releaseOpenCageForOrder(order._id);
-    await AppointmentService.findByIdAndUpdate(appointmentServiceId, {
-      $set: { status: 'InProgress', dequeueAt: new Date() },
-    });
-    await AppointmentOrder.findByIdAndUpdate(order._id, {
-      $set: { derivedStatus: 'InProgress' },
-    });
+  if (imageResult.removedUrls.length > 0) {
+    await deleteCloudinaryUrls(imageResult.removedUrls);
   }
-
-  const updateFields = {
-    petId: order.petId,
-    status: 'Draft',
-  };
-
-  // Khóa chữ S (subjectiveNote): chỉ tự động điền khi chưa có bản nháp, không cho phép ghi đè khi cập nhật
-  if (!existingRecord) {
-    updateFields.subjectiveNote = extractOrderSubjectiveNote(order);
-  }
-  if (payload.objectiveNote !== undefined) updateFields.objectiveNote = payload.objectiveNote;
-  if (payload.assessment !== undefined) updateFields.assessment = payload.assessment;
-  if (payload.plan !== undefined) updateFields.plan = payload.plan;
-  if (payload.notes !== undefined) updateFields.notes = payload.notes;
-  if (prescriptionSnapshots !== undefined) updateFields.prescriptions = prescriptionSnapshots;
-
-  const savedRecord = await MedicalRecord.findOneAndUpdate(
-    { appointmentServiceId },
-    { $set: updateFields },
-    { upsert: true, returnDocument: 'after' }
-  )
-    .populate('petId', 'code name species breed weight')
-    .lean();
 
   return savedRecord;
 };
@@ -302,7 +438,7 @@ const saveDraftMedicalRecord = async (staffId, appointmentServiceId, payload) =>
  * - Nếu tất cả dịch vụ trong đơn hẹn đã xong -> tự động chuyển đơn hẹn sang WaitOwner (BR-09).
  * - Nếu bác sĩ truyền waitingCageId -> tự động xếp thú cưng vào chuồng chờ đón (BR-10).
  */
-const completeMedicalConsultation = async (staffId, appointmentServiceId, payload) => {
+const completeMedicalConsultation = async (staffId, appointmentServiceId, payload, files = []) => {
   const { appointmentService, order } = await loadAndVerifyAssignedService(
     staffId,
     appointmentServiceId
@@ -380,52 +516,72 @@ const completeMedicalConsultation = async (staffId, appointmentServiceId, payloa
     finalPrescriptions = await buildPrescriptionSnapshots(payload.prescriptions);
   }
 
-  // Cập nhật cân nặng mới nhất của thú cưng vào bảng Pet
+  // Kiểm tra danh sách ảnh giữ lại & upload ảnh mới lên Cloudinary sau khi đã qua các chốt kiểm tra
+  const imageResult = await prepareAndUploadMedicalImages(
+    existingRecord,
+    payload.imageUrls,
+    files,
+    appointmentServiceId
+  );
+
   let latestPetWeight = payload.weight;
-  if (payload.weight !== undefined) {
-    await Pet.findByIdAndUpdate(order.petId, {
-      $set: { weight: payload.weight },
-    });
-  } else if (payload.waitingCageId) {
-    const petDoc = await Pet.findById(order.petId).select('weight').lean();
-    latestPetWeight = petDoc?.weight;
-  }
-
-  // Nếu bỏ qua bước /start để hoàn tất trực tiếp từ Waiting -> nhả chuồng chờ (BR-10) trước khi xếp chuồng chờ đón
-  if (appointmentService.status === 'Waiting') {
-    await releaseOpenCageForOrder(order._id);
-  }
-
-  // BR-10 & BR-11: Nếu bác sĩ chọn chuồng chờ đón (waitingCageId) thì kiểm tra tải trọng và gán chuồng trước khi chốt trạng thái
   let waitingCageAssignment = null;
-  if (payload.waitingCageId) {
-    waitingCageAssignment = await createCageAssignment({
-      cageId: payload.waitingCageId,
-      orderId: String(order._id),
-      assignedById: String(staffId),
-      petWeight: latestPetWeight,
-    });
+  let completedRecord;
+
+  try {
+    // Cập nhật cân nặng mới nhất của thú cưng vào bảng Pet
+    if (payload.weight !== undefined) {
+      await Pet.findByIdAndUpdate(order.petId, {
+        $set: { weight: payload.weight },
+      });
+    } else if (payload.waitingCageId) {
+      const petDoc = await Pet.findById(order.petId).select('weight').lean();
+      latestPetWeight = petDoc?.weight;
+    }
+
+    // Nếu bỏ qua bước /start để hoàn tất trực tiếp từ Waiting -> nhả chuồng chờ (BR-10) trước khi xếp chuồng chờ đón
+    if (appointmentService.status === 'Waiting') {
+      await releaseOpenCageForOrder(order._id);
+    }
+
+    // BR-10 & BR-11: Nếu bác sĩ chọn chuồng chờ đón (waitingCageId) thì kiểm tra tải trọng và gán chuồng trước khi chốt trạng thái
+    if (payload.waitingCageId) {
+      waitingCageAssignment = await createCageAssignment({
+        cageId: payload.waitingCageId,
+        orderId: String(order._id),
+        assignedById: String(staffId),
+        petWeight: latestPetWeight,
+      });
+    }
+
+    // BR-14: Giữ bệnh án ở trạng thái Draft khi vừa hoàn tất khám; chỉ chuyển sang Finalized khi hóa đơn được thanh toán (Invoice Paid)
+    completedRecord = await MedicalRecord.findOneAndUpdate(
+      { appointmentServiceId },
+      {
+        $set: {
+          petId: order.petId,
+          subjectiveNote: finalSubjective.trim(),
+          objectiveNote: finalObjective.trim(),
+          assessment: finalAssessment.trim(),
+          plan: finalPlan.trim(),
+          notes: finalNotes || '',
+          imageUrls: imageResult.finalImageUrls,
+          prescriptions: finalPrescriptions,
+          status: 'Draft',
+        },
+      },
+      { upsert: true, returnDocument: 'after' }
+    )
+      .populate('petId', 'code name species breed weight')
+      .lean();
+  } catch (err) {
+    await deleteCloudinaryPublicIds(imageResult.uploadedPublicIds);
+    throw err;
   }
 
-  // BR-14: Giữ bệnh án ở trạng thái Draft khi vừa hoàn tất khám; chỉ chuyển sang Finalized khi hóa đơn được thanh toán (Invoice Paid)
-  const completedRecord = await MedicalRecord.findOneAndUpdate(
-    { appointmentServiceId },
-    {
-      $set: {
-        petId: order.petId,
-        subjectiveNote: finalSubjective.trim(),
-        objectiveNote: finalObjective.trim(),
-        assessment: finalAssessment.trim(),
-        plan: finalPlan.trim(),
-        notes: finalNotes || '',
-        prescriptions: finalPrescriptions,
-        status: 'Draft',
-      },
-    },
-    { upsert: true, returnDocument: 'after' }
-  )
-    .populate('petId', 'code name species breed weight')
-    .lean();
+  if (imageResult.removedUrls.length > 0) {
+    await deleteCloudinaryUrls(imageResult.removedUrls);
+  }
 
   // Chuyển trạng thái dịch vụ sang Done
   const completedService = await AppointmentService.findByIdAndUpdate(
@@ -492,7 +648,10 @@ const getMedicalRecordByServiceId = async (currentUser, appointmentServiceId) =>
     throw httpError(403, 'Bạn không có quyền truy cập hồ sơ bệnh án của thú cưng này');
   }
 
-  return record;
+  return {
+    ...record,
+    imageUrls: Array.isArray(record.imageUrls) ? record.imageUrls : [],
+  };
 };
 
 /**
@@ -524,7 +683,10 @@ const getMedicalHistoryByPetId = async (currentUser, petId) => {
 
   return {
     pet,
-    records,
+    records: records.map((rec) => ({
+      ...rec,
+      imageUrls: Array.isArray(rec.imageUrls) ? rec.imageUrls : [],
+    })),
   };
 };
 

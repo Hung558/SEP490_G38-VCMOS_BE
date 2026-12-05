@@ -54,6 +54,14 @@ const aiAssessmentPhotos = aiAssessmentUpload.fields([
   { name: 'photo', maxCount: MAX_AI_ASSESSMENT_PHOTOS },
 ]);
 
+// Ảnh khám lâm sàng trong bệnh án SOAP: tối đa 10 ảnh JPEG/PNG/WebP, mỗi ảnh <= 5MB
+const MAX_MEDICAL_RECORD_IMAGES = 10;
+const medicalRecordUpload = createImageUpload(MAX_MEDICAL_RECORD_IMAGES);
+const medicalRecordPhotos = medicalRecordUpload.fields([
+  { name: 'images', maxCount: MAX_MEDICAL_RECORD_IMAGES },
+  { name: 'image', maxCount: MAX_MEDICAL_RECORD_IMAGES },
+]);
+
 /**
  * Bao bọc middleware multer để chuẩn hoá lỗi upload (dung lượng, số lượng, sai tên trường) về 400 JSON.
  */
@@ -161,12 +169,41 @@ const uploadAiAssessmentPhotos = (req, res, next) => {
   });
 };
 
+const handleMedicalRecordPhotos = createUploadErrorHandler(
+  medicalRecordPhotos,
+  `Chỉ được tải lên tối đa ${MAX_MEDICAL_RECORD_IMAGES} ảnh qua trường images (hoặc image)`,
+  MAX_MEDICAL_RECORD_IMAGES
+);
+
+/**
+ * Nhận tối đa 10 ảnh khám lâm sàng cho bệnh án SOAP qua trường `images` hoặc `image`.
+ * Cho phép gửi cả `application/json` (không ảnh) lẫn `multipart/form-data` (0..10 ảnh).
+ */
+const uploadMedicalRecordPhotos = (req, res, next) => {
+  if (!req.is('multipart/form-data')) {
+    return next();
+  }
+  return handleMedicalRecordPhotos(req, res, (err) => {
+    if (err) return next(err);
+    const totalCount =
+      (req.files?.images?.length || 0) + (req.files?.image?.length || 0);
+    if (totalCount > MAX_MEDICAL_RECORD_IMAGES) {
+      return res.status(400).json({
+        message: `Chỉ được tải lên tối đa ${MAX_MEDICAL_RECORD_IMAGES} ảnh khám lâm sàng`,
+      });
+    }
+    return next();
+  });
+};
+
 module.exports = {
   uploadGroomingNotePhotos,
   uploadSubtaskResultPhoto,
   uploadCommunityPostPhotos,
   uploadTimelineSharePhotos,
   uploadAiAssessmentPhotos,
+  uploadMedicalRecordPhotos,
   MAX_TIMELINE_IMAGES,
   MAX_AI_ASSESSMENT_PHOTOS,
+  MAX_MEDICAL_RECORD_IMAGES,
 };

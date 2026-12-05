@@ -24,6 +24,7 @@ const medicalRecordSchema = new mongoose.Schema(
     assessment: String,
     plan: String,
     notes: String,
+    imageUrls: { type: [String], default: [] },
     prescriptions: { type: [prescriptionSchema], default: [] },
     status: { type: String, enum: ['Draft', 'Finalized'], default: 'Draft' },
   },

@@ -7,7 +7,7 @@ Returns the unified chronological care timeline of a single pet (newest first), 
 | **Method** | `GET` |
 | **URL** | `http://localhost:9999/api/pets/:petId/timeline` |
 | **Auth** | Required: `Authorization: Bearer <token>` |
-| **Access Control (`BR-23`)** | `PetOwner`: own pets only (`403` otherwise). Clinic staff (`Receptionist`, `Veterinarian`, `Groomer`, `Admin`): any pet. Financial `invoice` fields are visible only to `PetOwner`, `Receptionist`, `Admin` (`null` for `Veterinarian` and `Groomer`). `aiAssessments` is visible **only to `PetOwner`** (`[]` for all other roles). |
+| **Access Control (`BR-23`, `BR-18`)** | `PetOwner`: own pets only (`403` otherwise). Clinic staff (`Receptionist`, `Veterinarian`, `Groomer`, `Admin`): any pet. Financial `invoice` fields are visible only to `PetOwner`, `Receptionist`, `Admin` (`null` for `Veterinarian` and `Groomer`). `aiAssessments` is visible **only to `PetOwner`** (`[]` for all other roles). Note: clinical `medicalRecord.imageUrls` are shown here for medical history review but are **never** exposed in public Community Timeline Share (`BR-18`). |
 
 ---
 
@@ -132,6 +132,10 @@ Returns the unified chronological care timeline of a single pet (newest first), 
             "assessment": "Viêm đường hô hấp nhẹ",
             "plan": "Uống thuốc 5 ngày",
             "notes": "",
+            "imageUrls": [
+              "https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-1.jpg",
+              "https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-2.png"
+            ],
             "prescriptions": [
               {
                 "_id": "...",

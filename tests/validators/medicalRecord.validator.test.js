@@ -2,6 +2,8 @@ const {
   validateObjectIdParam,
   validateMedicalRecordPayload,
   isBlank,
+  isValidImageBuffer,
+  MAX_MEDICAL_RECORD_IMAGES,
 } = require('../../src/validators/medicalRecord.validator');
 
 // mongoose.isValidObjectId is left real: 24-char hex strings are valid, 'abc' is not.
@@ -517,6 +519,106 @@ describe('validateMedicalRecordPayload', () => {
       const { isValid, value } = validateMedicalRecordPayload({ plan: '  OK  ', weight: 'abc' });
       expect(isValid).toBe(false);
       expect(value).toEqual({ plan: 'OK' });
+    });
+  });
+
+  describe('prescriptions JSON string (multipart/form-data) & clinical exam images', () => {
+    const validJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    const validWebp = Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'binary');
+
+    const makeFile = (overrides = {}) => ({
+      mimetype: 'image/jpeg',
+      size: 1024,
+      buffer: validJpeg,
+      ...overrides,
+    });
+
+    it('detects JPEG, PNG and WebP signatures properly', () => {
+      expect(isValidImageBuffer(validJpeg)).toBe(true);
+      expect(isValidImageBuffer(validPng)).toBe(true);
+      expect(isValidImageBuffer(validWebp)).toBe(true);
+      expect(isValidImageBuffer(Buffer.from('not-an-image'))).toBe(false);
+    });
+
+    it('parses prescriptions sent as a JSON array string in multipart/form-data', () => {
+      const { isValid, errors, value } = validateMedicalRecordPayload({
+        prescriptions: JSON.stringify([validPrescription()]),
+      });
+      expect(isValid).toBe(true);
+      expect(errors).toEqual({});
+      expect(value.prescriptions).toEqual([validPrescription()]);
+    });
+
+    it('rejects malformed JSON array string for prescriptions', () => {
+      const { isValid, errors } = validateMedicalRecordPayload({ prescriptions: '[{bad-json' });
+      expect(isValid).toBe(false);
+      expect(errors.prescriptions).toBe('Danh sách đơn thuốc (prescriptions) phải là một mảng');
+    });
+
+    it('accepts imageUrls as array, JSON string, or single URL string and deduplicates', () => {
+      const url1 = 'https://res.cloudinary.com/demo/image/upload/v1/medical-records/1.jpg';
+      const url2 = 'https://res.cloudinary.com/demo/image/upload/v1/medical-records/2.png';
+
+      expect(validateMedicalRecordPayload({ imageUrls: [url1, url1, url2] }).value.imageUrls).toEqual([
+        url1,
+        url2,
+      ]);
+      expect(
+        validateMedicalRecordPayload({ imageUrls: JSON.stringify([url1, url2]) }).value.imageUrls,
+      ).toEqual([url1, url2]);
+      expect(validateMedicalRecordPayload({ imageUrls: `  ${url1}  ` }).value.imageUrls).toEqual([url1]);
+      expect(validateMedicalRecordPayload({ imageUrls: '[]' }).value.imageUrls).toEqual([]);
+    });
+
+    it.each([null, 123, {}, 'not-a-url', ['ftp://bad.com/a.jpg'], ['']])(
+      'rejects invalid imageUrls %p',
+      (imageUrls) => {
+        const { isValid, errors } = validateMedicalRecordPayload({ imageUrls });
+        expect(isValid).toBe(false);
+        expect(errors.imageUrls).toBeDefined();
+      },
+    );
+
+    it('rejects more than MAX_MEDICAL_RECORD_IMAGES URLs', () => {
+      const tooMany = Array.from(
+        { length: MAX_MEDICAL_RECORD_IMAGES + 1 },
+        (_, i) => `https://res.cloudinary.com/demo/image/upload/${i}.jpg`,
+      );
+      const { isValid, errors } = validateMedicalRecordPayload({ imageUrls: tooMany });
+      expect(isValid).toBe(false);
+      expect(errors.imageUrls).toContain(String(MAX_MEDICAL_RECORD_IMAGES));
+    });
+
+    it('accepts up to MAX_MEDICAL_RECORD_IMAGES valid files', () => {
+      const files = [
+        makeFile({ mimetype: 'image/jpeg', buffer: validJpeg }),
+        makeFile({ mimetype: 'image/png', buffer: validPng }),
+        makeFile({ mimetype: 'image/webp', buffer: validWebp }),
+      ];
+      const { isValid, errors } = validateMedicalRecordPayload({}, { files });
+      expect(isValid).toBe(true);
+      expect(errors).toEqual({});
+    });
+
+    it('rejects fake image files whose magic bytes do not match JPEG/PNG/WebP', () => {
+      const { isValid, errors } = validateMedicalRecordPayload(
+        {},
+        { files: [makeFile({ buffer: Buffer.from('MZ-fake-executable') })] },
+      );
+      expect(isValid).toBe(false);
+      expect(errors.images).toBeDefined();
+    });
+
+    it('rejects combined kept imageUrls + uploaded files exceeding MAX_MEDICAL_RECORD_IMAGES', () => {
+      const kept = Array.from(
+        { length: 8 },
+        (_, i) => `https://res.cloudinary.com/demo/image/upload/${i}.jpg`,
+      );
+      const files = [makeFile(), makeFile(), makeFile()];
+      const { isValid, errors } = validateMedicalRecordPayload({ imageUrls: kept }, { files });
+      expect(isValid).toBe(false);
+      expect(errors.images).toContain(String(MAX_MEDICAL_RECORD_IMAGES));
     });
   });
 });

@@ -150,6 +150,10 @@ beforeAll(async () => {
     objectiveNote: 'Nhiệt độ 38.6°C, cân nặng 6.5kg',
     assessment: 'Viêm đường hô hấp nhẹ',
     plan: 'Uống thuốc 5 ngày và tái khám nếu còn ho',
+    imageUrls: [
+      'https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-1.jpg',
+      'https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-2.png',
+    ],
     prescriptions: [
       {
         productId: medicine._id,
@@ -392,13 +396,17 @@ describe('GET /api/pets/:petId/timeline (Unified Pet Timeline — UC-13, SCR-08,
     expect(older.invoice.paymentMethod).toBe('PayOS');
     expect(older.services).toHaveLength(2);
     expect(older.services[0].medicalRecord.assessment).toBe('Viêm đường hô hấp nhẹ');
+    expect(older.services[0].medicalRecord.imageUrls).toEqual([
+      'https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-1.jpg',
+      'https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-2.png',
+    ]);
     expect(older.services[0].medicalRecord.prescriptions).toHaveLength(1);
     expect(older.services[0].subtasks).toHaveLength(1);
     expect(older.services[0].subtasks[0].resultText).toBe('Bạch cầu tăng nhẹ');
     expect(older.services[1].groomingNote.afterNote).toBe('Đã gỡ rối, tắm sạch và sấy khô');
   });
 
-  test('6. Bác sĩ & Groomer xem được dữ liệu lâm sàng nhưng KHÔNG thấy hóa đơn (BR-23 / SCR-08)', async () => {
+  test('6. Bác sĩ & Groomer xem được dữ liệu lâm sàng (kèm ảnh khám SOAP) nhưng KHÔNG thấy hóa đơn (BR-23 / SCR-08)', async () => {
     const [vetRes, groomerRes] = await Promise.all([
       request(app).get(`/api/pets/${pet1._id}/timeline`).set('Authorization', `Bearer ${vetToken}`),
       request(app).get(`/api/pets/${pet1._id}/timeline`).set('Authorization', `Bearer ${groomerToken}`),
@@ -411,10 +419,23 @@ describe('GET /api/pets/:petId/timeline (Unified Pet Timeline — UC-13, SCR-08,
       expect(res.body.timeline[0].invoice).toBeNull();
       expect(res.body.timeline[1].invoice).toBeNull();
       expect(res.body.timeline[1].canShareToCommunity).toBe(false);
-      // Vẫn thấy bệnh án SOAP và GroomingNote phục vụ chuyên môn
+      // Vẫn thấy bệnh án SOAP (kèm ảnh) và GroomingNote phục vụ chuyên môn
       expect(res.body.timeline[1].services[0].medicalRecord.assessment).toBe('Viêm đường hô hấp nhẹ');
+      expect(res.body.timeline[1].services[0].medicalRecord.imageUrls).toEqual([
+        'https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-1.jpg',
+        'https://res.cloudinary.com/demo/image/upload/v1/medical-records/exam-2.png',
+      ]);
       expect(res.body.timeline[1].services[1].groomingNote.recommendations).toBe('Chải lông mỗi 2 ngày');
     }
+
+    // Kiểm tra BR-18: API xem trước chia sẻ cộng đồng KHÔNG được làm lộ bệnh án SOAP hay ảnh khám lâm sàng
+    const sharePreviewRes = await request(app)
+      .get('/api/community-posts/timeline-share/preview')
+      .query({ petId: String(pet1._id) })
+      .set('Authorization', `Bearer ${owner1Token}`);
+    expect(sharePreviewRes.status).toBe(200);
+    expect(JSON.stringify(sharePreviewRes.body)).not.toContain('medical-records/exam-1.jpg');
+    expect(JSON.stringify(sharePreviewRes.body)).not.toContain('Viêm đường hô hấp nhẹ');
   });
 
   test('7. Lễ tân & Admin xem được mọi thú cưng kèm thông tin hóa đơn', async () => {

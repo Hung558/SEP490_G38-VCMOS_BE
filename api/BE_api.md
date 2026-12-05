@@ -784,7 +784,7 @@
 ---
 
 ## 10. 📋 Bác Sĩ Khám Lâm Sàng, Ghi Bệnh Án Chuẩn SOAP & Kê Đơn Thuốc (`Medical Records` — `/api/medical-records`)
-*(Tài liệu test từng bước: [bac-si-va-groomer-nhan-ca-va-giai-phong-chuong.md](file:///d:/FA_ki9_FU_Final/FINAL_GRADE/VCMOS_Project/VCMOS_BE/api/quy-trinh-cac-buoc-test/bac-si-va-groomer-nhan-ca-va-giai-phong-chuong.md))*
+*(Đặc tả chi tiết cho FE: [medical-records.md](file:///d:/FA_ki9_FU_Final/FINAL_GRADE/VCMOS_Project/VCMOS_BE/api/medical-records/medical-records.md) | Quy trình test: [bac-si-va-groomer-nhan-ca-va-giai-phong-chuong.md](file:///d:/FA_ki9_FU_Final/FINAL_GRADE/VCMOS_Project/VCMOS_BE/api/quy-trinh-cac-buoc-test/bac-si-va-groomer-nhan-ca-va-giai-phong-chuong.md))*
 
 ### 10.1. Bác sĩ bắt đầu ca khám (`POST /api/medical-records/service/:appointmentServiceId/start`)
 - **Method**: `POST`
@@ -795,17 +795,18 @@
   - `200 OK`:
     - Kiểm tra thứ tự `sequenceNo` theo **`BR-12`** (nếu dịch vụ đứng trước trong cùng đơn hẹn chưa `Done` thì chặn `409`).
     - Tự động giải phóng chuồng chờ (nếu thú cưng đang nằm trong chuồng chờ lúc đợi khám) theo **`BR-10`**.
-    - Chuyển dịch vụ khám sang **`InProgress`** (ghi nhận `dequeueAt`), chuyển đơn hẹn sang **`InProgress`**, và khởi tạo bản nháp (`Draft`) `MedicalRecord`.
+    - Chuyển dịch vụ khám sang **`InProgress`** (ghi nhận `dequeueAt`), chuyển đơn hẹn sang **`InProgress`**, và khởi tạo bản nháp (`Draft`) `MedicalRecord` (`imageUrls: []`).
     - **Tự động điền & khóa chữ `S` (`subjectiveNote`)**: BE tự copy nguyên văn ghi chú đơn khám từ `AppointmentOrder.note` vào `subjectiveNote` và khóa chỉ đọc đối với bác sĩ.
   - `403 Forbidden`: Không phải bác sĩ được phân công phụ trách ca khám này.
   - `409 Conflict`: Khách chưa Check-in hoặc dịch vụ đứng trước chưa hoàn thành (`BR-12`).
 
 ---
 
-### 10.2. Bác sĩ lưu nháp bệnh án chuẩn SOAP, cập nhật cân nặng & kê đơn thuốc (`PUT /api/medical-records/service/:appointmentServiceId`)
+### 10.2. Bác sĩ lưu nháp bệnh án chuẩn SOAP, ảnh khám lâm sàng, cân nặng & kê đơn thuốc (`PUT /api/medical-records/service/:appointmentServiceId`)
 - **Method**: `PUT`
 - **URL**: `http://localhost:9999/api/medical-records/service/:appointmentServiceId`
 - **Auth**: 🔒 Chỉ `Veterinarian` (đúng bác sĩ được phân công)
+- **Content-Type**: Hỗ trợ cả `application/json` lẫn `multipart/form-data` (nếu gửi kèm ảnh mới qua trường `images` hoặc `image`, tối đa `10` ảnh JPG/PNG/WebP `<= 5MB/ảnh`).
 - **Body (`JSON`)** *(chữ `S` `subjectiveNote` được giữ nguyên chỉ đọc, BE tự bỏ qua nếu gửi lên khi cập nhật)*:
   ```json
   {
@@ -814,6 +815,7 @@
     "plan": "Uống kháng sinh 5 ngày, ăn thức ăn mềm, tái khám sau 7 ngày",
     "notes": "Theo dõi triệu chứng nôn tại nhà",
     "weight": 9.2,
+    "imageUrls": ["https://res.cloudinary.com/.../anh-cu-giu-lai.jpg"],
     "prescriptions": [
       {
         "productId": "<id_thuốc_Active>",
@@ -825,13 +827,18 @@
     ]
   }
   ```
+- **Quy tắc xử lý ảnh nhiều tấm (tối đa 10 ảnh/bệnh án):**
+  - Khi gửi `multipart/form-data`, `prescriptions` và `imageUrls` truyền dạng `JSON.stringify(...)`, file ảnh mới truyền vào `images` (kiểm tra Magic Bytes).
+  - Nếu gửi ảnh mới mà không truyền `imageUrls`: tự động giữ ảnh cũ và nối thêm ảnh mới.
+  - Nếu truyền `imageUrls`: chỉ giữ đúng các URL cũ được chọn (chặn URL lạ ngoài bệnh án `400`), tự xóa ảnh cũ bị gỡ khỏi Cloudinary sau khi lưu DB.
 - **Kết quả mong đợi**:
   - `200 OK`:
-    - Lưu bản nháp (`status: "Draft"`) bệnh án SOAP, giữ nguyên `subjectiveNote` gốc từ tiếp nhận.
+    - Lưu bản nháp (`status: "Draft"`) bệnh án SOAP kèm `imageUrls[]`, giữ nguyên `subjectiveNote` gốc từ tiếp nhận.
     - Nếu truyền `weight`: tự động cập nhật cân nặng mới nhất vào hồ sơ gốc của thú cưng (`Pet.weight`).
     - Kiểm tra danh sách thuốc kê đơn theo **`BR-16`** (chỉ cho phép thuốc đang `Active` / Còn hàng) và chụp snapshot `productNameSnapshot`, `unitSnapshot`.
-  - `400 Bad Request`: Kê thuốc đang `Inactive` (hết hàng) hoặc dữ liệu sai định dạng.
+  - `400 Bad Request`: Kê thuốc đang `Inactive` (hết hàng), sai Magic Bytes ảnh, quá 5MB/10 ảnh, hoặc URL lạ trong `imageUrls`.
   - `409 Conflict`: Bệnh án đã bị khóa (`Finalized` - **`BR-14`**).
+  - `502 Bad Gateway`: Lỗi upload ảnh lên Cloudinary (tự xóa ảnh vừa upload dở).
 
 ---
 
@@ -839,6 +846,7 @@
 - **Method**: `POST`
 - **URL**: `http://localhost:9999/api/medical-records/service/:appointmentServiceId/complete`
 - **Auth**: 🔒 Chỉ `Veterinarian` (đúng bác sĩ được phân công)
+- **Content-Type**: Hỗ trợ cả `application/json` lẫn `multipart/form-data` (cùng field ảnh `images`/`imageUrls` như `PUT` — nếu gửi JSON không truyền `imageUrls`, hệ thống bảo toàn nguyên ảnh của bản nháp).
 - **Body (`JSON`)** *(có thể gửi bổ sung O-A-P còn thiếu so với bản nháp và tùy chọn `waitingCageId`; chữ `S` giữ nguyên read-only)*:
   ```json
   {
@@ -865,7 +873,7 @@
 - **URL**: `http://localhost:9999/api/medical-records/service/:appointmentServiceId`
 - **Auth**: 🔒 `Veterinarian`, `Groomer`, `Receptionist`, `Admin`, hoặc `PetOwner` (chỉ chủ sở hữu thú cưng đó theo **`BR-23`**)
 - **Kết quả mong đợi**:
-  - `200 OK`: Trả về chi tiết bệnh án SOAP kèm đơn thuốc và thông tin bác sĩ khám.
+  - `200 OK`: Trả về chi tiết bệnh án SOAP kèm `imageUrls[]` (ảnh khám lâm sàng), đơn thuốc và thông tin bác sĩ khám.
   - `403 Forbidden`: `PetOwner` cố xem bệnh án của thú cưng người khác (**`BR-23`**).
 
 ---
@@ -875,7 +883,7 @@
 - **URL**: `http://localhost:9999/api/medical-records/pet/:petId`
 - **Auth**: 🔒 `Veterinarian`, `Groomer`, `Receptionist`, `Admin`, hoặc đúng `PetOwner` sở hữu thú cưng (**`BR-23`**)
 - **Kết quả mong đợi**:
-  - `200 OK`: Trả về `{ pet, records }` (danh sách lịch sử các lần khám trước của thú cưng, sắp xếp từ mới nhất đến cũ nhất để bác sĩ mở **Medical History Drawer** tra cứu nhanh).
+  - `200 OK`: Trả về `{ pet, records }` (danh sách lịch sử các lần khám trước của thú cưng kèm `imageUrls[]` ảnh khám lâm sàng, sắp xếp từ mới nhất đến cũ nhất để bác sĩ mở **Medical History Drawer** tra cứu nhanh).
 
 ---
 
