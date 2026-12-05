@@ -1008,9 +1008,10 @@
     ]
   }
   ```
+- **Lưu ý `prescriptionQuantities`**: Chấp nhận số nguyên `quantity` từ `0..999` (mặc định `0` nếu bỏ trống hoặc không truyền → hiểu là khách không mua thuốc tại phòng khám, không đưa vào hóa đơn). Còn `retailItems` vẫn bắt buộc `quantity` từ `1..99`.
 - **Kết quả mong đợi**:
-  - `201 Created`: Tự động gom dịch vụ đã `Done`, đơn thuốc trong `MedicalRecord`, số ngày nằm viện nội trú (`InpatientDay`) và sản phẩm bán lẻ (`Active`), chụp lại tên & đơn giá (`BR-16`), tự sinh mã `INV-XXXXXX` (`BR-24`) với `paymentStatus: "Unpaid"`.
-  - `400 Bad Request`: Chọn sản phẩm đang `Inactive` (`BR-16` / `MSG27`).
+  - `201 Created`: Tự động gom dịch vụ đã `Done`, đơn thuốc trong `MedicalRecord` có `quantity >= 1`, số ngày nằm viện nội trú (`InpatientDay`) và sản phẩm bán lẻ (`Active`), chụp lại tên & đơn giá (`BR-16`), tự sinh mã `INV-XXXXXX` (`BR-24`) với `paymentStatus: "Unpaid"`.
+  - `400 Bad Request`: Số lượng không hợp lệ (vd: chuỗi rỗng `""`, số âm, `retailItems` có `quantity = 0`) hoặc chọn sản phẩm đang `Inactive` (`BR-16` / `MSG27`).
   - `409 Conflict`: Đơn chưa `WaitOwner`, còn đợt nội trú `Admitted`, hoặc đơn đã có hóa đơn.
 
 ### 13.2. Thêm / bớt sản phẩm bán lẻ trước khi thanh toán (`PATCH /api/invoices/:id/items`)

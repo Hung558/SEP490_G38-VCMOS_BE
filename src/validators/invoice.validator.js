@@ -61,7 +61,12 @@ const sanitizeProductLineItems = (items, fieldName, maxQty, errors, minQty = 1, 
     }
 
     const rawQty = item.quantity === undefined ? defaultQty : item.quantity;
-    const qty = typeof rawQty === 'string' ? Number(rawQty.trim()) : rawQty;
+    let qty = rawQty;
+    if (typeof rawQty === 'string') {
+      const trimmedQty = rawQty.trim();
+      // Chặn chuỗi rỗng ("", "   ") bị Number("") ép nhầm thành 0
+      qty = trimmedQty === '' ? NaN : Number(trimmedQty);
+    }
     if (typeof qty !== 'number' || !Number.isInteger(qty) || qty < minQty || qty > maxQty) {
       errors[`${prefix}.quantity`] = `Số lượng phải là số nguyên từ ${minQty} đến ${maxQty}`;
     }
