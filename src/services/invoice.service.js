@@ -287,7 +287,9 @@ const createInvoice = async (receptionistId, payload) => {
         for (const rx of allPrescriptions) {
           const product = rxProductMap.get(String(rx.productId));
           const unitPrice = product ? Number(product.unitPrice) || 0 : 0;
-          const qty = overrideQtyMap.get(String(rx.productId)) || 1;
+          // Mặc định 0: thuốc kê đơn chỉ tính tiền khi lễ tân nhập số lượng (0..999)
+          const qty = overrideQtyMap.get(String(rx.productId)) ?? 0;
+          if (qty <= 0) continue;
           const displayName = product
             ? formatProductSnapshotName(product)
             : rx.unitSnapshot

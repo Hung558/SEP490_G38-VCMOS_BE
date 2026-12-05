@@ -17,7 +17,7 @@ Create a consolidated invoice (`Unpaid`) for a completed outpatient order (`Wait
 |---|---|---|---|
 | `orderId` | string (ObjectId) | Conditional | The appointment order id. Required if `inpatientRecordId` is not provided. |
 | `inpatientRecordId` | string (ObjectId) | Conditional | The discharged inpatient record id. Required if `orderId` is not provided. |
-| `prescriptionQuantities` | array | No | Optional overrides for prescribed item quantities (`[{ productId, quantity (1..999) }]`). Defaults to `1` per prescription line. |
+| `prescriptionQuantities` | array | No | Optional overrides for prescribed item quantities (`[{ productId, quantity (0..999) }]`). Defaults to `0` per prescription line; a prescription line with quantity `0` is not billed. |
 | `retailItems` | array | No | Retail OTC products bought at the counter (`[{ productId, quantity (1..99) }]`). Only `Active` products are allowed (`BR-16`). |
 | `inpatientDailyRate` | number | No | Fallback VND daily rate (`>= 0`) if the order/catalog has no `Inpatient` service. |
 
@@ -41,7 +41,7 @@ Create a consolidated invoice (`Unpaid`) for a completed outpatient order (`Wait
 |---|---|---|
 | `AppointmentService` | `Service` | `status = Done` |
 | `SubtaskRequest` | `Service` | `status = Completed`, belongs to a `Done` appointment service, and `serviceId` is set (price = linked service `basePrice`). Subtasks without `serviceId` are not billed. |
-| `MedicalRecord.prescriptions` | `Product` | Belongs to a `Done` appointment service |
+| `MedicalRecord.prescriptions` | `Product` | Belongs to a `Done` appointment service, and its quantity in `prescriptionQuantities` is `>= 1` (default `0` = not billed) |
 | `InpatientRecord` | `InpatientDay` | Stay is `Discharged` (quantity = number of days, minimum 1) |
 | `retailItems` (request body) | `Product` | Product is `Active` (`BR-16`) |
 

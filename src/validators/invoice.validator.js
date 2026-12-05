@@ -10,6 +10,8 @@ const PRODUCT_CATEGORIES = ['Medicine', 'Vaccine', 'Retail'];
 const BEST_SELLING_SORT_FIELDS = ['quantity', 'revenue'];
 const MAX_RETAIL_QUANTITY = 99;
 const MAX_PRESCRIPTION_QUANTITY = 999;
+const MIN_RETAIL_QUANTITY = 1;
+const MIN_PRESCRIPTION_QUANTITY = 0;
 
 const isBlank = (value) =>
   value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
@@ -35,7 +37,7 @@ const validateObjectIdParam = (id, fieldLabel = 'ID') => {
   };
 };
 
-const sanitizeProductLineItems = (items, fieldName, maxQty, errors) => {
+const sanitizeProductLineItems = (items, fieldName, maxQty, errors, minQty = 1, defaultQty = 1) => {
   if (items === undefined) return [];
   if (!Array.isArray(items)) {
     errors[fieldName] = `${fieldName} phải là một mảng`;
@@ -58,13 +60,13 @@ const sanitizeProductLineItems = (items, fieldName, maxQty, errors) => {
       cleanProductId = item.productId.trim();
     }
 
-    const rawQty = item.quantity === undefined ? 1 : item.quantity;
+    const rawQty = item.quantity === undefined ? defaultQty : item.quantity;
     const qty = typeof rawQty === 'string' ? Number(rawQty.trim()) : rawQty;
-    if (typeof qty !== 'number' || !Number.isInteger(qty) || qty < 1 || qty > maxQty) {
-      errors[`${prefix}.quantity`] = `Số lượng phải là số nguyên từ 1 đến ${maxQty}`;
+    if (typeof qty !== 'number' || !Number.isInteger(qty) || qty < minQty || qty > maxQty) {
+      errors[`${prefix}.quantity`] = `Số lượng phải là số nguyên từ ${minQty} đến ${maxQty}`;
     }
 
-    if (cleanProductId && Number.isInteger(qty) && qty >= 1 && qty <= maxQty) {
+    if (cleanProductId && Number.isInteger(qty) && qty >= minQty && qty <= maxQty) {
       cleanItems.push({ productId: cleanProductId, quantity: qty });
     }
   }
@@ -118,14 +120,18 @@ const validateCreateInvoice = (body = {}) => {
     retailItems,
     'retailItems',
     MAX_RETAIL_QUANTITY,
-    errors
+    errors,
+    MIN_RETAIL_QUANTITY,
+    1
   );
 
   const cleanPrescriptionQuantities = sanitizeProductLineItems(
     prescriptionQuantities,
     'prescriptionQuantities',
     MAX_PRESCRIPTION_QUANTITY,
-    errors
+    errors,
+    MIN_PRESCRIPTION_QUANTITY,
+    0
   );
 
   let cleanInpatientDailyRate;
@@ -172,7 +178,9 @@ const validateUpdateInvoiceRetailItems = (body = {}) => {
     addItems,
     'addItems',
     MAX_RETAIL_QUANTITY,
-    errors
+    errors,
+    MIN_RETAIL_QUANTITY,
+    1
   );
 
   const cleanRemoveIds = [];
