@@ -718,4 +718,130 @@ describe('Module Hóa đơn & Thanh toán (Invoice / VNPay / PDF)', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  test('10. Đơn thuốc số lượng 0 hoặc bỏ trống không bị tính tiền; chặn chuỗi rỗng / số âm và retailItems = 0 (400)', async () => {
+    const rxZeroOrder = await AppointmentOrder.create({
+      code: 'APT-INVRX0',
+      petId: pet1._id,
+      ownerId: owner1._id,
+      date: '2026-11-18',
+      derivedStatus: 'WaitOwner',
+      checkedInAt: new Date(),
+    });
+    const rxZeroSvc = await AppointmentService.create({
+      orderId: rxZeroOrder._id,
+      serviceId: examService._id,
+      sequenceNo: 1,
+      assignedStaffId: vet._id,
+      status: 'Done',
+    });
+    await MedicalRecord.create({
+      appointmentServiceId: rxZeroSvc._id,
+      petId: pet1._id,
+      subjectiveNote: 'Khám tổng quát',
+      objectiveNote: '38.5 độ',
+      assessment: 'Ổn định',
+      plan: 'Có thể mua thuốc ngoài',
+      prescriptions: [
+        {
+          productId: medicineProduct._id,
+          productNameSnapshot: medicineProduct.name,
+          unitSnapshot: medicineProduct.unit,
+          dosage: '1 viên',
+          frequency: '2 lần/ngày',
+          durationDays: 3,
+        },
+      ],
+      status: 'Draft',
+    });
+
+    const invalidPayloads = [
+      {
+        orderId: String(rxZeroOrder._id),
+        prescriptionQuantities: [{ productId: String(medicineProduct._id), quantity: '' }],
+      },
+      {
+        orderId: String(rxZeroOrder._id),
+        prescriptionQuantities: [{ productId: String(medicineProduct._id), quantity: '   ' }],
+      },
+      {
+        orderId: String(rxZeroOrder._id),
+        prescriptionQuantities: [{ productId: String(medicineProduct._id), quantity: -1 }],
+      },
+      {
+        orderId: String(rxZeroOrder._id),
+        prescriptionQuantities: [{ productId: String(medicineProduct._id), quantity: null }],
+      },
+      {
+        orderId: String(rxZeroOrder._id),
+        retailItems: [{ productId: String(retailProduct._id), quantity: 0 }],
+      },
+    ];
+
+    for (const payload of invalidPayloads) {
+      const badRes = await request(app)
+        .post('/api/invoices')
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send(payload);
+      expect(badRes.status).toBe(400);
+    }
+
+    // Truyền rõ quantity: 0 -> chỉ tính dịch vụ khám (150,000), không đưa dòng thuốc vào hóa đơn
+    const zeroQtyRes = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({
+        orderId: String(rxZeroOrder._id),
+        prescriptionQuantities: [{ productId: String(medicineProduct._id), quantity: 0 }],
+      });
+    expect(zeroQtyRes.status).toBe(201);
+    expect(zeroQtyRes.body.data.totalAmount).toBe(150000);
+    expect(zeroQtyRes.body.data.items).toHaveLength(1);
+    expect(zeroQtyRes.body.data.items[0].type).toBe('Service');
+
+    // Không truyền prescriptionQuantities -> mặc định 0, không tính tiền thuốc
+    const omitOrder = await AppointmentOrder.create({
+      code: 'APT-INVRX1',
+      petId: pet1._id,
+      ownerId: owner1._id,
+      date: '2026-11-18',
+      derivedStatus: 'WaitOwner',
+      checkedInAt: new Date(),
+    });
+    const omitSvc = await AppointmentService.create({
+      orderId: omitOrder._id,
+      serviceId: examService._id,
+      sequenceNo: 1,
+      assignedStaffId: vet._id,
+      status: 'Done',
+    });
+    await MedicalRecord.create({
+      appointmentServiceId: omitSvc._id,
+      petId: pet1._id,
+      subjectiveNote: 'Tái khám',
+      objectiveNote: '38.4 độ',
+      assessment: 'Nhẹ',
+      plan: 'Tự theo dõi',
+      prescriptions: [
+        {
+          productId: medicineProduct._id,
+          productNameSnapshot: medicineProduct.name,
+          unitSnapshot: medicineProduct.unit,
+          dosage: '1 viên',
+          frequency: '1 lần/ngày',
+          durationDays: 3,
+        },
+      ],
+      status: 'Draft',
+    });
+
+    const omitRes = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({ orderId: String(omitOrder._id) });
+    expect(omitRes.status).toBe(201);
+    expect(omitRes.body.data.totalAmount).toBe(150000);
+    expect(omitRes.body.data.items).toHaveLength(1);
+    expect(omitRes.body.data.items[0].type).toBe('Service');
+  });
 });
